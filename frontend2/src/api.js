@@ -3,7 +3,10 @@
 import * as mock from './mock.js'
 
 export const USE_MOCK = import.meta.env.VITE_MOCK === '1'
-const BASE = (import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000').replace(/\/$/, '')
+const BASE = (
+  import.meta.env.VITE_API_URL ||
+  'https://agentforge-mr5g.onrender.com'
+).replace(/\/$/, '')
 
 async function req(path, { body, ...opts } = {}) {
   const res = await fetch(BASE + path, {
