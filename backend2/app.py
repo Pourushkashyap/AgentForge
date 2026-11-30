@@ -39,7 +39,7 @@ app = create_app() if os.getenv("CREATE_APP_ON_IMPORT", "1") == "1" else None
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     (app or create_app()).run(
-        host=os.getenv("HOST", "127.0.0.1"),
+        host=os.getenv("HOST", "0.0.0.0"),
         port=int(os.getenv("PORT", "8000")),
         debug=os.getenv("FLASK_DEBUG", "0") == "1",
     )
