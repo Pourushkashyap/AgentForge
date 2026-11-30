@@ -5,7 +5,14 @@ pydantic>=2.5
 groq>=0.9
 requests>=2.31
 langgraph>=0.2
-pytest>=8.0
+
+# FastAPI for generated backend projects
 fastapi>=0.110
 uvicorn[standard]>=0.29
 python-multipart>=0.0.9
+
+# Production server for Render
+gunicorn>=22.0
+
+# Optional web research
+tavily-python>=0.3
