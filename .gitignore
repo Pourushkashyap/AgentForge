@@ -1,0 +1,56 @@
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+agentenv/
+venv/
+.venv/
+env/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+!.env.sample
+
+# Test folders
+backend2/tests/
+tests/
+
+# Node modules
+node_modules/
+**/node_modules/
+
+# Playwright
+.playwright/
+**/.playwright/
+playwright-report/
+test-results/
+
+# Generated projects
+backend2/generated_projects_api/
+generated_projects_api/
+
+# Runtime files and logs
+*.log
+*.pid
+backend2/.dev_secret
+
+# Frontend build
+frontend/dist/
+dist/
+
+# IDE files
+.vscode/
+.idea/
+
+# OS files
+.DS_Store
+Thumbs.db
