@@ -94,8 +94,12 @@ def zip_project(root: Path) -> bytes | None:
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
         for path in sorted(root.rglob("*")):
             relative = path.relative_to(root)
-            if (not path.is_file() or path.name in SKIP_FILES
+            if (path.name in SKIP_FILES
                     or any(part in SKIP_DIRS for part in relative.parts)):
+                continue
+            if path.is_dir():
+                if not any(path.iterdir()):          # keep empty folders (e.g. uploads/)
+                    archive.writestr(relative.as_posix() + "/", "")
                 continue
             archive.write(path, relative.as_posix())
     data = buffer.getvalue()
@@ -204,6 +208,12 @@ def attach_supabase(manager: Any, store: Any | None = None) -> bool:
                     except ValueError:
                         continue
                     result[key] = str(new_root.joinpath(*relative.parts))
+                # folders the generated backend needs at start-up (zips made before
+                # empty folders were kept do not contain them)
+                backend_dir = result.get("backend_dir")
+                if backend_dir and Path(backend_dir).is_dir():
+                    for name in ("uploads", "data"):
+                        (Path(backend_dir) / name).mkdir(exist_ok=True)
                 original_save(job)
                 logger.info("Restored project %s from Supabase.", job_id)
             except Exception as exc:
