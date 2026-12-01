@@ -418,3 +418,31 @@ Bug reports are most useful with the project's `job.json` events and the tail of
 ## License
 
 No license file is included yet. Add a `LICENSE` file (for example MIT) before sharing or publishing the project.
+
+
+
+# Keep project history on Supabase (works on Render's free plan)
+
+1. Supabase dashboard -> SQL Editor -> run:
+
+```sql
+create table if not exists agentforge_jobs (
+  id text primary key,
+  created_ts double precision not null,
+  data jsonb not null
+);
+create table if not exists agentforge_files (
+  job_id text primary key,
+  updated_ts double precision not null,
+  zip_b64 text not null
+);
+alter table agentforge_jobs enable row level security;
+alter table agentforge_files enable row level security;
+```
+
+2. Project Settings -> API: copy the Project URL and the service_role (or secret) key.
+3. Render -> Environment:
+   SUPABASE_URL=https://<project>.supabase.co
+   SUPABASE_SERVICE_KEY=<service_role or secret key>
+   (server secret: never put it in the frontend or GitHub)
+4. Redeploy. History and project files now survive restarts.
