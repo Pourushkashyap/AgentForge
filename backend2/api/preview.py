@@ -29,10 +29,12 @@ def free_port() -> int:
         return sock.getsockname()[1]
 
 
-def wait_for_http(url: str, seconds: float) -> bool:
+def wait_for_http(url: str, seconds: float, proc: subprocess.Popen | None = None) -> bool:
     """True as soon as the server answers at all (any status code)."""
     end = time.time() + seconds
     while time.time() < end:
+        if proc is not None and proc.poll() is not None:
+            return False  # the server process already exited; waiting is pointless
         try:
             urllib.request.urlopen(url, timeout=2)
             return True
@@ -41,6 +43,14 @@ def wait_for_http(url: str, seconds: float) -> bool:
         except Exception:
             time.sleep(0.5)
     return False
+
+
+def log_tail(path: Path, lines: int = 25) -> str:
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    return "\n".join(text.strip().splitlines()[-lines:])
 
 
 def kill_tree(proc: subprocess.Popen) -> None:
@@ -118,6 +128,13 @@ class PreviewManager:
 
     # ---- lifecycle --------------------------------------------------------
     def start(self, job_id: str, backend_dir: str | Path, frontend_dir: str | Path) -> dict[str, Any]:
+        if os.getenv("PREVIEW_ENABLED", "1") == "0":
+            # hosted servers (e.g. Render): the preview runs on a private port the
+            # browser cannot reach, so say so instead of failing in a confusing way
+            self._set(job_id, status="failed", url=None,
+                      error="Live preview is not available on the hosted version. "
+                            "Use Download zip and run the project on your computer.")
+            return self.status(job_id)
         current = self.status(job_id)
         if current and current["status"] in ("installing", "starting", "ready"):
             return current
@@ -155,10 +172,12 @@ class PreviewManager:
             with self._lock:
                 self._procs[job_id] = procs
 
-            if not wait_for_http(f"http://127.0.0.1:{backend_port}/health", BACKEND_READY_SECONDS):
-                raise RuntimeError(f"Backend did not start. See {log}")
-            if not wait_for_http(f"http://127.0.0.1:{frontend_port}/", FRONTEND_READY_SECONDS):
-                raise RuntimeError(f"Frontend did not start. See {log}")
+            if not wait_for_http(f"http://127.0.0.1:{backend_port}/health",
+                                 BACKEND_READY_SECONDS, procs["backend"]):
+                raise RuntimeError("Backend did not start.\n" + log_tail(log))
+            if not wait_for_http(f"http://127.0.0.1:{frontend_port}/",
+                                 FRONTEND_READY_SECONDS, procs["frontend"]):
+                raise RuntimeError("Frontend did not start.\n" + log_tail(log))
 
             url = f"http://127.0.0.1:{frontend_port}"
             self._set(job_id, status="ready", url=url, backend_port=backend_port,
