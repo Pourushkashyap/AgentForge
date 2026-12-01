@@ -14,18 +14,25 @@ logger = logging.getLogger("agentforge.app")
 
 def create_app(job_manager: JobManager | None = None) -> Flask:
     app = Flask(__name__)
-    app.config["JOB_MANAGER"] = job_manager or JobManager(
-        os.getenv("OUTPUT_DIR", "generated_projects_api"))
+
+    manager = job_manager or JobManager(os.getenv("OUTPUT_DIR", "generated_projects_api"))
+    if job_manager is None:
+        from api.persistence import attach_supabase
+
+        attach_supabase(manager)  # history survives restarts when Supabase is configured
+    app.config["JOB_MANAGER"] = manager
 
     try:
         from flask_cors import CORS
 
-        origins = os.getenv(
+        raw = os.getenv(
             "CORS_ORIGINS",
-            "http://localhost:5173,http://localhost:5174,https://agent-forge-bbcgtkydv-pourushs-projects.vercel.app/"
+            "http://localhost:5173,http://localhost:5174,"
             "http://127.0.0.1:5173,http://127.0.0.1:5174",
-        ).split(",")
-        CORS(app, origins=[o.strip() for o in origins if o.strip()])
+        )
+        # browsers send the origin without a trailing slash
+        origins = [o.strip().rstrip("/") for o in raw.split(",") if o.strip()]
+        CORS(app, origins=origins)
     except ImportError:
         logger.warning("flask-cors not installed; CORS disabled.")
 

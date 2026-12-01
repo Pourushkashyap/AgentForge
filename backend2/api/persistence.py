@@ -1,0 +1,251 @@
+"""Keep project history and source files in Supabase.
+
+Render's free disk is wiped on every restart, so the job list and each
+project's source (zipped, without node_modules) are mirrored to Supabase.
+On startup the history is loaded back; a project's files are restored from
+Supabase the first time they are needed (download, file view, chat).
+
+Setup: run the SQL in README_SUPABASE.md, then set SUPABASE_URL and
+SUPABASE_SERVICE_KEY. The service key is a server secret: never put it in the
+frontend. Everything here is best effort: if Supabase is down, the app keeps
+working with its local files.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import io
+import json
+import logging
+import os
+import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import Any
+
+logger = logging.getLogger("agentforge.persistence")
+
+SKIP_DIRS = {"node_modules", "dist", ".git", "__pycache__", ".venv", "venv"}
+SKIP_FILES = {".env", "preview.log"}
+MAX_ZIP_BYTES = 8 * 1024 * 1024
+MAX_REMOTE_EVENTS = 300
+LIST_LIMIT = 200
+TIMEOUT = 20
+
+
+class SupabaseStore:
+    """Tiny client for Supabase's REST API (PostgREST), standard library only."""
+
+    def __init__(self, url: str, key: str):
+        self.base = url.rstrip("/") + "/rest/v1"
+        self.key = key
+
+    def _request(self, method: str, table: str, query: dict[str, str] | None = None,
+                 body: Any = None, upsert: bool = False) -> Any:
+        url = f"{self.base}/{table}"
+        if query:
+            url += "?" + urllib.parse.urlencode(query)
+        headers = {"apikey": self.key, "Content-Type": "application/json"}
+        if not self.key.startswith("sb_"):
+            # legacy service_role keys are JWTs; new sb_secret_ keys go in apikey only
+            headers["Authorization"] = f"Bearer {self.key}"
+        if upsert:
+            headers["Prefer"] = "resolution=merge-duplicates,return=minimal"
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        request = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+                raw = response.read()
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", "replace")[:300]
+            raise RuntimeError(f"Supabase {method} {table} failed ({exc.code}): {detail}") from exc
+        return json.loads(raw) if raw else None
+
+    def upsert_job(self, job_id: str, created_ts: float, data: dict[str, Any]) -> None:
+        self._request("POST", "agentforge_jobs", {"on_conflict": "id"},
+                      {"id": job_id, "created_ts": created_ts, "data": data}, upsert=True)
+
+    def list_jobs(self) -> list[dict[str, Any]]:
+        rows = self._request("GET", "agentforge_jobs", {
+            "select": "data", "order": "created_ts.desc", "limit": str(LIST_LIMIT)}) or []
+        return [row["data"] for row in rows if isinstance(row.get("data"), dict)]
+
+    def put_files(self, job_id: str, zip_bytes: bytes) -> None:
+        self._request("POST", "agentforge_files", {"on_conflict": "job_id"},
+                      {"job_id": job_id, "updated_ts": time.time(),
+                       "zip_b64": base64.b64encode(zip_bytes).decode("ascii")}, upsert=True)
+
+    def get_files(self, job_id: str) -> bytes | None:
+        rows = self._request("GET", "agentforge_files", {
+            "job_id": f"eq.{job_id}", "select": "zip_b64"}) or []
+        return base64.b64decode(rows[0]["zip_b64"]) if rows else None
+
+
+# ---------------------------------------------------------------------------
+def zip_project(root: Path) -> bytes | None:
+    """Zip a project (relative paths), skipping dependencies and secrets."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(root.rglob("*")):
+            relative = path.relative_to(root)
+            if (not path.is_file() or path.name in SKIP_FILES
+                    or any(part in SKIP_DIRS for part in relative.parts)):
+                continue
+            archive.write(path, relative.as_posix())
+    data = buffer.getvalue()
+    return data if len(data) <= MAX_ZIP_BYTES else None
+
+
+def unzip_safely(data: bytes, target: Path) -> None:
+    """Extract, refusing any entry that would land outside target (zip-slip)."""
+    target = target.resolve()
+    target.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        for member in archive.infolist():
+            destination = (target / member.filename).resolve()
+            if destination != target and target not in destination.parents:
+                raise ValueError(f"Unsafe path in archive: {member.filename}")
+        archive.extractall(target)
+
+
+def _pure(text: str):
+    """Treat Windows-style paths (from projects built on a PC) correctly on Linux."""
+    if "\\" in text or re.match(r"^[A-Za-z]:", text):
+        return PureWindowsPath(text)
+    return PurePosixPath(text)
+
+
+def _jsonable(job: dict[str, Any]) -> dict[str, Any]:
+    copy = json.loads(json.dumps(job, default=str))
+    copy["events"] = copy.get("events", [])[-MAX_REMOTE_EVENTS:]
+    return copy
+
+
+def attach_supabase(manager: Any, store: Any | None = None) -> bool:
+    """Wire Supabase persistence into a JobManager. Returns False if not configured."""
+    if store is None:
+        url = os.getenv("SUPABASE_URL", "").strip()
+        key = os.getenv("SUPABASE_SERVICE_KEY", "").strip()
+        if not url or not key:
+            logger.info("Supabase not configured; history is kept on local disk only.")
+            return False
+        store = SupabaseStore(url, key)
+
+    original_save = manager._save
+    original_root = manager.project_root
+    original_dirs = manager.project_dirs
+    pushed: dict[str, str] = {}          # job_id -> hash of the last uploaded zip
+    restore_lock = threading.Lock()
+
+    uploader = ThreadPoolExecutor(max_workers=1)   # one at a time keeps updates in order
+
+    def push(job: dict[str, Any]) -> None:
+        """Upload a snapshot of a job (and its zipped source once it is finished)."""
+        try:
+            store.upsert_job(job["id"], float(job.get("created_at") or time.time()), job)
+            root = ((job.get("result") or {}).get("project_root"))
+            if job.get("status") in ("completed", "completed_with_warnings") and root:
+                root_path = Path(root)
+                if root_path.is_dir():
+                    data = zip_project(root_path)
+                    if data is None:
+                        logger.warning("Project %s is too large to back up.", job["id"])
+                    else:
+                        digest = hashlib.sha256(data).hexdigest()
+                        if pushed.get(job["id"]) != digest:
+                            store.put_files(job["id"], data)
+                            pushed[job["id"]] = digest
+        except Exception as exc:
+            logger.warning("Supabase backup failed for %s: %s", job.get("id"), exc)
+
+    def save(job: dict[str, Any]) -> None:
+        original_save(job)
+        snapshot = _jsonable(job)          # copy now; upload in the background
+        uploader.submit(push, snapshot)
+
+    def restore(job_id: str) -> None:
+        """Bring a project's files back from Supabase if they are missing locally."""
+        job = manager.get(job_id)
+        result = (job or {}).get("result") or {}
+        old_root_text = result.get("project_root")
+        if not old_root_text:
+            return
+        old_root = Path(old_root_text)
+        frontend = result.get("frontend_dir")
+
+        def present_locally() -> bool:
+            # files count only if they sit inside THIS server's output folder
+            return (old_root.is_dir() and manager.output_root in old_root.resolve().parents
+                    and (not frontend or Path(frontend).is_dir()))
+
+        if present_locally():
+            return
+        with restore_lock:
+            if present_locally():
+                return
+            try:
+                data = store.get_files(job_id)
+                if data is None:
+                    return
+                pure_root = _pure(old_root_text)
+                new_root = manager.output_root / job_id / (pure_root.name or "project")
+                unzip_safely(data, new_root)
+                for key in ("project_root", "frontend_dir", "backend_dir"):
+                    if not result.get(key):
+                        continue
+                    try:
+                        relative = _pure(result[key]).relative_to(pure_root)
+                    except ValueError:
+                        continue
+                    result[key] = str(new_root.joinpath(*relative.parts))
+                original_save(job)
+                logger.info("Restored project %s from Supabase.", job_id)
+            except Exception as exc:
+                logger.warning("Could not restore %s from Supabase: %s", job_id, exc)
+
+    def project_root(job_id: str):
+        restore(job_id)
+        return original_root(job_id)
+
+    def project_dirs(job_id: str):
+        restore(job_id)
+        return original_dirs(job_id)
+
+    # load history that is not on this machine's disk
+    try:
+        remote_jobs = store.list_jobs()
+        remote_ids = {str(d.get("id", "")) for d in remote_jobs}
+        # projects that exist only on this machine (e.g. built on your PC) get uploaded once
+        for job in list(manager._jobs.values()):
+            if job["id"] not in remote_ids:
+                uploader.submit(push, _jsonable(job))
+        for data in remote_jobs:
+            job_id = str(data.get("id", ""))
+            if not job_id or job_id in manager._jobs:
+                continue
+            changed = data.get("status") in ("queued", "running")
+            if changed:
+                data["status"] = "failed"
+                data["error"] = "Server restarted while the job was running."
+            data["preview"] = None
+            data["revising"] = False
+            data.setdefault("chat", [])
+            data.setdefault("events", [])
+            manager._jobs[job_id] = data
+            if changed:
+                uploader.submit(push, _jsonable(data))
+        logger.info("Loaded %d project(s) from Supabase.", len(manager._jobs))
+    except Exception as exc:
+        logger.warning("Could not load history from Supabase: %s", exc)
+
+    manager._save = save
+    manager.flush_remote = lambda: uploader.submit(lambda: None).result(timeout=120)
+    manager.project_root = project_root
+    manager.project_dirs = project_dirs
+    return True
