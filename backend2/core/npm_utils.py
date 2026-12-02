@@ -26,8 +26,7 @@ def install_npm_dependencies(
     project_dir = Path(project_dir).resolve()
     npm = "npm.cmd" if os.name == "nt" else "npm"
     command = [
-        npm, "install",
-        "--no-audit", "--no-fund",
+        npm, "install", "--include=dev", "--no-audit", "--no-fund",
         "--prefer-offline",
         "--fetch-retries=5",
         "--fetch-retry-mintimeout=20000",
