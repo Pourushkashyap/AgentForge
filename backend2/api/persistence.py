@@ -118,6 +118,21 @@ def unzip_safely(data: bytes, target: Path) -> None:
         archive.extractall(target)
 
 
+CHECKPOINT_PREFIX = "dir:"          # key of a whole job folder (partial builds / resume)
+
+
+def has_files(root: Path) -> bool:
+    """True when the folder holds at least one real file (ignoring junk)."""
+    if not root.is_dir():
+        return False
+    for path in root.rglob("*"):
+        relative = path.relative_to(root)
+        if (path.is_file() and path.name not in SKIP_FILES
+                and not any(part in SKIP_DIRS for part in relative.parts)):
+            return True
+    return False
+
+
 def _pure(text: str):
     """Treat Windows-style paths (from projects built on a PC) correctly on Linux."""
     if "\\" in text or re.match(r"^[A-Za-z]:", text):
@@ -165,8 +180,25 @@ def attach_supabase(manager: Any, store: Any | None = None) -> bool:
                         if pushed.get(job["id"]) != digest:
                             store.put_files(job["id"], data)
                             pushed[job["id"]] = digest
+            if job.get("status") in ("failed", "running"):
+                push_checkpoint(job["id"])
         except Exception as exc:
             logger.warning("Supabase backup failed for %s: %s", job.get("id"), exc)
+
+    def push_checkpoint(job_id: str) -> None:
+        """Back up everything generated so far, so 'Resume' works after a restart."""
+        job_dir = manager.output_root / job_id
+        if not has_files(job_dir):
+            return          # never replace a good checkpoint with an empty folder
+        data = zip_project(job_dir)
+        if data is None:
+            logger.warning("Checkpoint %s is too large to back up.", job_id)
+            return
+        key = CHECKPOINT_PREFIX + job_id
+        digest = hashlib.sha256(data).hexdigest()
+        if pushed.get(key) != digest:
+            store.put_files(key, data)
+            pushed[key] = digest
 
     def save(job: dict[str, Any]) -> None:
         original_save(job)
@@ -219,6 +251,30 @@ def attach_supabase(manager: Any, store: Any | None = None) -> bool:
             except Exception as exc:
                 logger.warning("Could not restore %s from Supabase: %s", job_id, exc)
 
+    def restore_checkpoint(job_id: str) -> bool:
+        """Bring back a job's whole folder (partial files) if it is gone from disk."""
+        job_dir = manager.output_root / job_id
+        if has_files(job_dir):
+            return False
+        with restore_lock:
+            if has_files(job_dir):
+                return False
+            try:
+                data = store.get_files(CHECKPOINT_PREFIX + job_id)
+                if data is None:
+                    return False
+                unzip_safely(data, job_dir)
+                job = manager.get(job_id)
+                if job is not None:
+                    original_save(job)          # job.json must match the live record
+                logger.info("Restored checkpoint %s from Supabase.", job_id)
+                return True
+            except Exception as exc:
+                logger.warning("Could not restore checkpoint %s: %s", job_id, exc)
+                return False
+
+    manager.restore_checkpoint = restore_checkpoint
+
     def project_root(job_id: str):
         restore(job_id)
         return original_root(job_id)
@@ -253,6 +309,30 @@ def attach_supabase(manager: Any, store: Any | None = None) -> bool:
         logger.info("Loaded %d project(s) from Supabase.", len(manager._jobs))
     except Exception as exc:
         logger.warning("Could not load history from Supabase: %s", exc)
+
+    for job in list(manager._jobs.values()):
+        if job.get("status") == "failed":
+            restore_checkpoint(job["id"])       # so "Resume from here" finds its files
+
+    interval = float(os.getenv("CHECKPOINT_SECONDS", "45"))
+
+    def snapshot_running_builds() -> None:
+        while True:
+            time.sleep(interval)
+            try:
+                for job in list(manager._jobs.values()):
+                    if job.get("status") == "running":
+                        uploader.submit(_safe_checkpoint, job["id"])
+            except Exception:
+                logger.exception("checkpoint snapshot loop")
+
+    def _safe_checkpoint(job_id: str) -> None:
+        try:
+            push_checkpoint(job_id)
+        except Exception as exc:
+            logger.warning("Checkpoint backup failed for %s: %s", job_id, exc)
+
+    threading.Thread(target=snapshot_running_builds, daemon=True).start()
 
     manager._save = save
     manager.flush_remote = lambda: uploader.submit(lambda: None).result(timeout=120)
