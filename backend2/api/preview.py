@@ -151,7 +151,7 @@ class PreviewManager:
                 self._notify(job_id, "preview", "Installing dependencies (first run takes a few minutes)", "info")
                 npm = shutil.which("npm") or "npm"
                 result = subprocess.run(
-                    [npm, "install", "--no-audit", "--no-fund"], cwd=str(frontend_dir),
+                    [npm, "install", "--include=dev", "--no-audit", "--no-fund"], cwd=str(frontend_dir),
                     capture_output=True, text=True, timeout=INSTALL_TIMEOUT)
                 if result.returncode != 0:
                     raise RuntimeError("npm install failed: " + (result.stderr or result.stdout)[-800:])
