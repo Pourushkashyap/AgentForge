@@ -87,7 +87,7 @@ export default function App() {
           const text = getReq(activeId) || job.requirements_preview
           const j = await api.create(text, job.options)
           saveReq(j.id, text); setProjects((ps) => [j, ...ps]); setActiveId(j.id)
-          setNotice(`${e.status === 409 ? e.message : 'Resume endpoint not installed (see backend_patch).'} Started a fresh run with the same idea.`)
+          setNotice('')
         } catch (e2) { setNotice(e2.message) }
       } else setNotice(e.message)
     }
