@@ -278,7 +278,9 @@ def test_api_validation_errors():
         return {"status": "completed"}
 
     client, _, _ = _client(runner)
-    assert client.get("/health").get_json() == {"status": "ok"}
+    health = client.get("/health").get_json()
+    assert health["status"] == "ok"
+    assert health["redis"]["status"] in ("ok", "down", "disabled")
     assert client.post("/api/projects", data="x").status_code == 400
     assert client.post("/api/projects", json={}).status_code == 400
     assert client.post("/api/projects", json={"requirements": "short"}).status_code == 400

@@ -5,6 +5,7 @@ pydantic>=2.5
 groq>=0.9
 requests>=2.31
 langgraph>=0.2
+redis>=5.0
 
 # FastAPI for generated backend projects
 fastapi>=0.110

@@ -9,6 +9,24 @@ import ChatPanel from './components/ChatPanel'
 import { Btn, DEFAULT_OPTS, Icon, IconBtn, StatusPill, Toast, UserAvatar, copyText, projectTitle } from './components/ui'
 
 const wide = () => window.innerWidth >= 1024
+const pidOf = (p) => p?.project_id || p?.id
+
+// One logical project = one sidebar entry, keyed by its stable project_id.
+function mergeProject(ps, p) {
+  if (!p || !pidOf(p)) return ps
+  return ps.some((x) => pidOf(x) === pidOf(p))
+    ? ps.map((x) => (pidOf(x) === pidOf(p) ? { ...x, ...p } : x))
+    : [p, ...ps]
+}
+function dedupeList(list) {
+  const seen = new Set()
+  return (Array.isArray(list) ? list : []).filter((p) => {
+    const id = pidOf(p)
+    if (!id || seen.has(id)) return false
+    seen.add(id)
+    return true
+  })
+}
 
 export default function App() {
   const [projects, setProjects] = useState([])
@@ -33,7 +51,18 @@ export default function App() {
   }, [])
   const copy = useCallback(async (text, label = 'Copied') => flash((await copyText(text)) ? label : 'Copy failed'), [flash])
 
-  const loadList = useCallback(() => api.list().then((l) => { setProjects(l); setOnline(true) }).catch(() => setOnline(false)), [])
+  const restoredRef = useRef(false)
+  const loadList = useCallback(() => api.list().then((l) => {
+    const clean = dedupeList(l)
+    setProjects(clean); setOnline(true)
+    // Restore the last active project (backend list is authoritative for
+    // the projects themselves; only the "which one was open" pointer is local).
+    if (!restoredRef.current) {
+      restoredRef.current = true
+      const last = localStorage.getItem('af:lastProject')
+      if (last && clean.some((p) => pidOf(p) === last)) setActiveId(last)
+    }
+  }).catch(() => setOnline(false)), [])
   useEffect(() => { loadList() }, [loadList])
 
   useEffect(() => {
@@ -43,7 +72,7 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    if (job) setProjects((ps) => (ps.some((p) => p.id === job.id) ? ps.map((p) => (p.id === job.id ? { ...p, ...job } : p)) : [job, ...ps]))
+    if (job) setProjects((ps) => mergeProject(ps, job))
   }, [job])
 
   const lastStatus = chat.at(-1)?.status
@@ -52,15 +81,33 @@ export default function App() {
   const done = job && DONE.includes(job.status)
   const codeReady = !!job?.result?.project_root
 
-  const open = (id) => { setActiveId(id); setNotice(''); setTab('flow'); setMobileView('studio'); if (!wide()) setSidebar(false) }
+  const open = (id) => {
+    setActiveId(id); setNotice(''); setTab('flow'); setMobileView('studio')
+    if (id) localStorage.setItem('af:lastProject', id)
+    if (!wide()) setSidebar(false)
+  }
   const newProject = () => { setActiveId(null); setNotice(''); setTab('flow'); setMobileView('chat'); if (!wide()) setSidebar(false) }
+
+  // One idempotency key per create *intent*: retries of the same submit
+  // (same text + options) reuse it, so a lost response cannot duplicate
+  // the project. A successful create (or an edited idea) rotates the key.
+  const pendingCreate = useRef(null)
+  function createKeyFor(text, options) {
+    const fingerprint = text + JSON.stringify(options)
+    if (!pendingCreate.current || pendingCreate.current.fingerprint !== fingerprint) {
+      const key = (crypto.randomUUID ? crypto.randomUUID() : `k-${Date.now()}-${Math.random()}`)
+      pendingCreate.current = { key, fingerprint }
+    }
+    return pendingCreate.current.key
+  }
 
   async function generate(requirements) {
     setCreating(true); setNotice('')
     try {
-      const j = await api.create(requirements, opts)
+      const j = await api.create(requirements, opts, createKeyFor(requirements, opts))
+      pendingCreate.current = null
       saveReq(j.id, requirements)
-      setProjects((ps) => [j, ...ps])
+      setProjects((ps) => mergeProject(ps, j))
       open(j.id)
     } catch (e) { setNotice(e.message) }
     setCreating(false)
@@ -71,25 +118,25 @@ export default function App() {
     if (!text) return flash('No idea text saved for this project')
     setCreating(true); setNotice('')
     try {
+      // Rebuild is an explicit new run: no idempotency key, always fresh.
       const j = await api.create(text, p.options || opts)
-      saveReq(j.id, text); setProjects((ps) => [j, ...ps]); open(j.id)
+      saveReq(j.id, text); setProjects((ps) => mergeProject(ps, j)); open(j.id)
     } catch (e) { setNotice(e.message) }
     setCreating(false)
   }
 
   async function resume() {
+    if (resuming || !activeId) return
     setResuming(true); setNotice('')
     try {
+      // Resume continues the SAME project from its checkpoint. It must
+      // never silently create a replacement project (that was the old
+      // fallback and the main source of duplicate sidebar entries).
       await api.resume(activeId)
     } catch (e) {
-      if ([404, 405, 409].includes(e.status)) {   // no /resume route or no checkpoint -> fresh run, same idea
-        try {
-          const text = getReq(activeId) || job.requirements_preview
-          const j = await api.create(text, job.options)
-          saveReq(j.id, text); setProjects((ps) => [j, ...ps]); setActiveId(j.id)
-          setNotice('')
-        } catch (e2) { setNotice(e2.message) }
-      } else setNotice(e.message)
+      setNotice(e.status === 409
+        ? 'This build has no saved checkpoint to resume from. Use "Start over" to begin again.'
+        : e.message)
     }
     await refresh(); setResuming(false)
   }
@@ -105,7 +152,7 @@ export default function App() {
   async function previewRun() {
     setTab('preview'); setMobileView('studio')
     if (done && !['ready', 'installing', 'starting'].includes(job.preview?.status || 'idle')) {
-      try { await api.startPreview(activeId) } catch { /* shown in the preview pane */ }
+      try { await api.startPreview(activeId) } catch (e) { setNotice(e.message) }
       refresh()
     }
   }
@@ -135,10 +182,10 @@ export default function App() {
             <Toolbar opts={opts} setOpts={setOpts} tab={tab} setTab={setTab} codeReady={codeReady} />
             {tab === 'flow'
               ? <Canvas job={activeId ? job : null} resuming={resuming} onResume={resume} onRebuild={() => job && rebuild(job)} onCopy={copy} />
-              : <Preview id={activeId} job={activeId ? job : null} view={tab} reload={reload} refresh={refresh} onCopy={copy} />}
+              : <Preview key={activeId || 'none'} id={activeId} job={activeId ? job : null} view={tab} reload={reload} refresh={refresh} onCopy={copy} />}
           </section>
 
-          <ChatPanel className={`${mobileView === 'chat' ? 'flex' : 'hidden'} ${chatOpen ? 'lg:flex' : 'lg:hidden'} w-full lg:w-[360px] lg:shrink-0`}
+          <ChatPanel key={activeId || 'new'} className={`${mobileView === 'chat' ? 'flex' : 'hidden'} ${chatOpen ? 'lg:flex' : 'lg:hidden'} w-full lg:w-[360px] lg:shrink-0`}
             id={activeId} job={activeId ? job : null} chat={chat} error={notice || error} creating={creating} resuming={resuming}
             online={online} onRetry={loadList} onGenerate={generate} onSend={send} onResume={resume} onRebuild={() => job && rebuild(job)}
             onShowPreview={previewRun} onCopy={copy} onCollapse={() => setChatOpen(false)} onMenu={() => setSidebar(true)} />

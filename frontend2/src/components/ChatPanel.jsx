@@ -24,7 +24,7 @@ const Me = ({ children, onCopy }) => (
 function BuildStatus({ id, job, resuming, onResume, onRebuild, onShowPreview }) {
   if (!job) return <span className="flex items-center gap-2 text-mist"><Spinner /> Connecting…</span>
   if (['queued', 'running'].includes(job.status)) {
-    const cur = job.steps.find((s) => s.status === 'active')
+    const cur = (job.steps || []).find((s) => s.status === 'active')
     return (
       <div>
         <p className="flex items-center gap-2"><Spinner />Building your website</p>

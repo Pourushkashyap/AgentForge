@@ -17,6 +17,7 @@ Order of work
 
 Output: <output_dir>/<project-slug>/frontend and .../backend
 """
+import asyncio
 import re
 from pathlib import Path
 from typing import Any
@@ -171,7 +172,7 @@ async def generate_project_pipeline(
             break
 
         # A repair is accepted only if the modified frontend still builds.
-        _validate_frontend_build(frontend_dir)
+        await asyncio.to_thread(_validate_frontend_build, frontend_dir)
         detected = analyze_frontend_api_requirements(frontend_dir)
         servable, unsupported = split_unsupported(detected)
 

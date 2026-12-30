@@ -293,8 +293,14 @@ def attach_supabase(manager: Any, store: Any | None = None) -> bool:
                 uploader.submit(push, _jsonable(job))
         for data in remote_jobs:
             job_id = str(data.get("id", ""))
-            if not job_id or job_id in manager._jobs:
+            # Remote rows get the same identity validation as local files;
+            # a malformed row must never poison every other project.
+            from api.jobs import JOB_ID_RE
+            if not JOB_ID_RE.match(job_id) or job_id in manager._jobs:
                 continue
+            for required, fallback in (("requirements", ""), ("options", {}),
+                                       ("created_at", 0.0), ("status", "failed")):
+                data.setdefault(required, fallback)
             changed = data.get("status") in ("queued", "running")
             if changed:
                 data["status"] = "failed"
@@ -314,7 +320,11 @@ def attach_supabase(manager: Any, store: Any | None = None) -> bool:
         if job.get("status") == "failed":
             restore_checkpoint(job["id"])       # so "Resume from here" finds its files
 
-    interval = float(os.getenv("CHECKPOINT_SECONDS", "45"))
+    try:
+        interval = float(os.getenv("CHECKPOINT_SECONDS", "45"))
+    except ValueError:
+        logger.warning("CHECKPOINT_SECONDS is not a number; using 45s.")
+        interval = 45.0
 
     def snapshot_running_builds() -> None:
         while True:

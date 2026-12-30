@@ -106,7 +106,7 @@ validate ── errors, no attempts ─────► fail   (resume later from
 
 ## Quick start
 
-The repository has two parts: `backend2/` (API + agents) and `frontend/` (the UI). Use two terminals.
+The repository has two parts: `backend2/` (API + agents) and `frontend2/` (the UI). Use two terminals.
 
 ### 1. Backend
 
@@ -145,9 +145,9 @@ Check it is up: open <http://127.0.0.1:8000/health> — you should see `{"status
 ### 2. Frontend
 
 ```bash
-cd frontend
+cd frontend2
 npm install
-npm run dev          # UI on http://localhost:5173
+npm run dev          # UI on http://localhost:5173 (proxies /api to the local backend on :8000)
 ```
 
 Open <http://localhost:5173>, type an idea and press **Generate**.
@@ -160,6 +160,8 @@ Open <http://localhost:5173>, type an idea and press **Generate**.
 
 | Variable | Default | Purpose |
 |---|---|---|
+| `AGENTFORGE_API_TOKEN` | — | When set, every `/api/*` call must send it (`Authorization: Bearer …`). **Required before exposing the server to any network**; unset = open local mode with a startup warning |
+| `REDIS_ENABLED` / `REDIS_URL` | `0` / — | Optional Redis coordination (job locks, checkpoint mirror, idempotency). Disk stays authoritative; unreachable Redis degrades to disk-only |
 | `GROQ_API_KEY` | — (required) | Key used for every LLM call |
 | `GROQ_MODEL` | `openai/gpt-oss-120b` | Model name |
 | `GROQ_TPM_LIMIT` | `12000` | Tokens-per-minute budget the client paces itself to. Set it to your plan's limit |
@@ -172,11 +174,12 @@ Open <http://localhost:5173>, type an idea and press **Generate**.
 
 You do **not** need to set `JWT_SECRET_KEY`. The preview and validation runs give every generated backend a project-specific dev secret automatically (stored in `backend2/.dev_secret`, never written into the generated project). Set `JWT_SECRET_KEY` yourself to override it.
 
-### Frontend (`frontend/.env`)
+### Frontend (`frontend2/.env`)
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `VITE_API_URL` | `http://127.0.0.1:8000` | Backend base URL |
+| `VITE_API_URL` | *(same origin)* | Backend base URL. Empty = same origin (dev server proxies `/api` to `127.0.0.1:8000`; override with `VITE_DEV_API_TARGET`). Set it for deployed builds |
+| `VITE_API_TOKEN` | — | Sent as `Authorization: Bearer …` when `AGENTFORGE_API_TOKEN` is set on the backend. Visible in the bundle — abuse friction only, not real secrecy |
 | `VITE_MOCK` | `0` | `1` = use the built-in fake backend (this is what `npm run demo` sets) |
 
 ### Build options (sent with each project)
@@ -346,7 +349,7 @@ The generated backend refuses to start without `JWT_SECRET_KEY`, on purpose: a h
 
 ```text
 AgentForge/
-├── frontend/                       # AgentForge UI (React + Vite + Tailwind)
+├── frontend2/                      # AgentForge UI (React + Vite + Tailwind)
 │   ├── src/
 │   │   ├── App.jsx                 # layout and state
 │   │   ├── api.js                  # every backend call
@@ -446,3 +449,45 @@ alter table agentforge_files enable row level security;
    SUPABASE_SERVICE_KEY=<service_role or secret key>
    (server secret: never put it in the frontend or GitHub)
 4. Redeploy. History and project files now survive restarts.
+
+---
+
+# Redis coordination & production deployment
+
+Redis is **coordination-only**: distributed job locks, a mirror of
+generation-stage checkpoints, execution-state mirrors, and idempotency
+claims. Disk (`job.json`, `checkpoint.json`, `generation_state.json`,
+generated files) and Supabase remain the persistent source of truth — if
+Redis is down, AgentForge logs a warning and keeps working disk-only;
+nothing is lost and nothing is silently corrupted.
+
+Local development:
+
+```powershell
+# any local Redis works, e.g. Docker: docker run -p 6379:6379 redis:7
+$env:REDIS_ENABLED = "1"
+$env:REDIS_URL = "redis://127.0.0.1:6379/0"
+python app.py
+# GET /health then reports {"redis": {"enabled": true, "status": "ok"}}
+```
+
+Production:
+
+- Use a **managed Redis** (Render Key Value, Upstash, ElastiCache, …) and
+  set `REDIS_URL` (with `rediss://` + password for TLS providers). Never
+  assume a Redis on the same host in production.
+- Persistence recommendation: Redis holds only TTL'd execution metadata
+  (job state 24 h, stage mirrors & idempotency keys 7 days, locks minutes),
+  so persistence/AOF is **not required** for correctness. Enable it anyway
+  on managed plans if free — it only reduces re-mirroring after a restart.
+- Set `AGENTFORGE_API_TOKEN` (required), `PREVIEW_ENABLED=0`, and
+  `CORS_ORIGINS` to your UI origin. Keep **one** gunicorn worker
+  (`render.yaml` in the repo root is a ready-made blueprint); scale by
+  adding servers behind Redis locks only once job execution is fully
+  externalized to a worker process.
+- Recovery after a deploy restart: jobs that were running are marked
+  failed with “Server restarted…”, their checkpoints intact — open the
+  project and press **Resume**; completed stages are validated against
+  on-disk artifacts and never regenerated needlessly. No database
+  migration is needed: `generation_state.json` is created per job dir on
+  first run, and older checkpoints synthesize stage records on resume.

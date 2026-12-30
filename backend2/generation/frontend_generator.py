@@ -1664,15 +1664,15 @@ def _validate_project(
         # Guard against the recurring regression where the generator writes the
         # same page twice or maps both URLs to one component.
         if login_required and signup_required and login_text and signup_text:
-            normalize = lambda value: re.sub(r"\\s+", " ", value).strip()
+            normalize = lambda value: re.sub(r"\s+", " ", value).strip()
             if normalize(login_text) == normalize(signup_text):
                 add("src/pages/Signup.jsx",
                     "Login.jsx and Signup.jsx must be distinct page implementations.")
             route_components = {}
-            for route_tag in re.findall(r"<Route\\b[^>]*>", app_text, flags=re.S):
-                path_match = re.search(r"""\\bpath\\s*=\\s*['"]([^'"]+)['"]""", route_tag)
+            for route_tag in re.findall(r"<Route\b[^>]*>", app_text, flags=re.S):
+                path_match = re.search(r"""\bpath\s*=\s*['"]([^'"]+)['"]""", route_tag)
                 component_match = re.search(
-                    r"element\\s*=\\s*\\{\\s*<([A-Za-z_$][\\w$]*)", route_tag
+                    r"element\s*=\s*\{\s*<([A-Za-z_$][\w$]*)", route_tag
                 )
                 if path_match and component_match:
                     route_components[path_match.group(1).rstrip("/")] = component_match.group(1)
@@ -1681,8 +1681,8 @@ def _validate_project(
                 add(app_path, "Login and Signup routes must render different components.")
 
         if login_required and login_text:
-            if not re.search(r"<(?:form|AuthForm)\\b", login_text, re.I) or not re.search(
-                r"\\bonSubmit\\s*=", login_text, re.I
+            if not re.search(r"<(?:form|AuthForm)\b", login_text, re.I) or not re.search(
+                r"\bonSubmit\s*=", login_text, re.I
             ):
                 add("src/pages/Login.jsx",
                     "Login page must submit through a form/AuthForm onSubmit handler.")
@@ -1691,8 +1691,8 @@ def _validate_project(
             if not re.search(r"""type\s*=\s*['"]password['"]|name\s*=\s*['"]password['"]""", login_text, re.I):
                 add("src/pages/Login.jsx", "Login page must contain a password input.")
         if signup_required and signup_text:
-            if not re.search(r"<(?:form|AuthForm)\\b", signup_text, re.I) or not re.search(
-                r"\\bonSubmit\\s*=", signup_text, re.I
+            if not re.search(r"<(?:form|AuthForm)\b", signup_text, re.I) or not re.search(
+                r"\bonSubmit\s*=", signup_text, re.I
             ):
                 add("src/pages/Signup.jsx",
                     "Signup page must submit through a form/AuthForm onSubmit handler.")
@@ -1784,8 +1784,8 @@ export default defineConfig({
     host: true,
     port: 5173,
     proxy: {
-      '/api': { target: process.env.VITE_API_PROXY_TARGET || 'http://127.0.0.1:8000', changeOrigin: true },
-      '/uploads': { target: process.env.VITE_API_PROXY_TARGET || 'http://127.0.0.1:8000', changeOrigin: true },
+      '/api': { target: process.env.VITE_API_PROXY_TARGET || 'http://127.0.0.1:8010', changeOrigin: true },
+      '/uploads': { target: process.env.VITE_API_PROXY_TARGET || 'http://127.0.0.1:8010', changeOrigin: true },
     },
   },
 });
@@ -1968,7 +1968,8 @@ async def _build_with_repair(
     """Run the production build; send syntax/build errors to the fix agent."""
     for attempt in range(1, MAX_BUILD_REPAIR_ROUNDS + 2):
         try:
-            _validate_frontend_build(project_dir)
+            # npm install/build are minutes-long subprocesses: never block the event loop
+            await asyncio.to_thread(_validate_frontend_build, project_dir)
             return
         except ValueError as exc:
             message = str(exc)

@@ -83,7 +83,7 @@ def test_records_that_shared_one_picture_each_get_their_own(tmp_path):
     assert rooms[0]["image"].startswith("/images/catalog/")      # empty -> new picture
     assert rooms[1]["image"] == "/images/real.jpg"               # real photo untouched
     assert rooms[2]["image"] == "https://example.com/a.jpg"      # remote URL untouched
-    assert "✈" not in (app / "public" / gallery[0]["url"].lstrip("/")).read_text()
+    assert "✈" not in (app / "public" / gallery[0]["url"].lstrip("/")).read_text(encoding="utf-8")
 
 
 def test_refreshing_twice_changes_nothing_the_second_time(tmp_path):

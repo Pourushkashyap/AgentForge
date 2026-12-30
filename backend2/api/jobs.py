@@ -5,6 +5,7 @@ import asyncio
 import json
 import os
 import re
+import tempfile
 import threading
 import time
 import uuid
@@ -35,7 +36,7 @@ NODE_ORDER = ["research", "master_plan", "frontend_plan", "frontend_build",
 
 
 def compute_steps(job: dict[str, Any]) -> list[dict[str, str]]:
-    status, current = job["status"], job.get("current_node")
+    status, current = job.get("status") or "failed", job.get("current_node")
     if current == "fail":  # the fail node hides where the build actually stopped
         current = next((e["node"] for e in reversed(job.get("events", []))
                         if e.get("node") in NODE_ORDER and e["node"] != "fail"), current)
@@ -72,11 +73,18 @@ class JobManager:
         runner: Callable[..., Any] | None = None,
         preview: PreviewManager | None = None,
         reviser: Callable[..., Any] | None = None,
+        redis_service: Any | None = None,
     ):
         self.output_root = Path(output_root).resolve()
         self.output_root.mkdir(parents=True, exist_ok=True)
         self._jobs: dict[str, dict[str, Any]] = {}
-        self._lock = threading.Lock()
+        self._idempotency: dict[str, str] = {}  # client key -> job_id
+        self._lock = threading.RLock()
+        try:
+            from core.redis_client import get_redis_service
+            self.redis = redis_service or get_redis_service()
+        except Exception:  # Redis is an accelerator, never a hard dependency
+            self.redis = None
         workers = workers or int(os.getenv("PIPELINE_WORKERS", "1"))
         self._pool = ThreadPoolExecutor(max_workers=max(1, workers))
         self._chat_pool = ThreadPoolExecutor(max_workers=2)
@@ -91,9 +99,28 @@ class JobManager:
         return self.output_root / job_id / "job.json"
 
     def _save(self, job: dict[str, Any]) -> None:
+        """Atomic, locked snapshot write (tempfile + os.replace).
+
+        A crash mid-write can no longer truncate job.json and silently
+        erase the project from history on the next load.
+        """
         path = self._job_file(job["id"])
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(job, indent=2, default=str), encoding="utf-8")
+        with self._lock:
+            snapshot = json.loads(json.dumps(job, default=str))
+        fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".job.")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(snapshot, fh, indent=2, default=str)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
 
     def _load_saved(self) -> None:
         for path in self.output_root.glob("*/job.json"):
@@ -108,8 +135,22 @@ class JobManager:
                 job["error"] = "Server restarted while the job was running."
             job["preview"] = None  # processes do not survive a restart
             job["revising"] = False
+            # Backfill anything legacy/corrupt files may be missing so
+            # public()/list() can never KeyError on history.
             job.setdefault("chat", [])
+            job.setdefault("events", [])
+            job.setdefault("requirements", "")
+            job.setdefault("options", {})
+            job.setdefault("created_at", 0.0)
+            job.setdefault("finished_at", None)
+            job.setdefault("current_node", None)
+            job.setdefault("error", None)
+            job.setdefault("result", None)
+            job.setdefault("stages", [])
             self._jobs[job["id"]] = job
+            key = job.get("idempotency_key")
+            if isinstance(key, str) and key:
+                self._idempotency[key] = job["id"]
 
     # ---- events -----------------------------------------------------------
     def _notify(self, job_id: str, node: str, message: str, level: str = "info") -> None:
@@ -127,16 +168,38 @@ class JobManager:
             job["preview"] = state
 
     # ---- public API -------------------------------------------------------
-    def submit(self, requirements: str, options: dict[str, Any]) -> dict[str, Any]:
-        job_id = uuid.uuid4().hex[:12]
-        job = {
-            "id": job_id, "status": "queued", "requirements": requirements,
-            "options": options, "created_at": time.time(), "finished_at": None,
-            "current_node": None, "error": None, "result": None, "events": [],
-            "preview": None, "chat": [], "revising": False,
-        }
+    def submit(self, requirements: str, options: dict[str, Any],
+               idempotency_key: str | None = None) -> dict[str, Any]:
+        """Create a job, or return the existing one for a repeated key.
+
+        The idempotency key lets the frontend safely retry a create whose
+        response was lost (network drop, deploy restart) without spawning
+        a duplicate project.
+        """
         with self._lock:
+            if idempotency_key and idempotency_key in self._idempotency:
+                existing = self._jobs.get(self._idempotency[idempotency_key])
+                if existing is not None:
+                    data = self.public(existing)
+                    data["idempotent_replay"] = True
+                    return data
+            job_id = uuid.uuid4().hex[:12]
+            while job_id in self._jobs:  # 48-bit ids: never overwrite silently
+                job_id = uuid.uuid4().hex[:12]
+            job = {
+                "id": job_id, "project_id": job_id, "status": "queued",
+                "requirements": requirements,
+                "options": options, "created_at": time.time(), "finished_at": None,
+                "current_node": None, "error": None, "result": None, "events": [],
+                "preview": None, "chat": [], "revising": False, "stages": [],
+                "idempotency_key": idempotency_key,
+            }
             self._jobs[job_id] = job
+            if idempotency_key:
+                self._idempotency[idempotency_key] = job_id
+        if self.redis is not None:
+            self.redis.claim_idempotency(idempotency_key, job_id) if idempotency_key else None
+            self.redis.set_job_state(job_id, {"status": "queued", "project_id": job_id})
         self._save(job)
         self._pool.submit(self._run, job_id)
         return self.public(job)
@@ -174,14 +237,19 @@ class JobManager:
 
     @staticmethod
     def public(job: dict[str, Any], with_events: bool = True) -> dict[str, Any]:
-        hidden = ("events", "requirements", "chat")
+        hidden = ("events", "requirements", "chat", "idempotency_key")
         data = {k: v for k, v in job.items() if k not in hidden}
-        data["requirements_preview"] = job["requirements"][:200]
-        data["event_count"] = len(job["events"])
+        # One logical project = one stable identity, whatever the payload says.
+        data["project_id"] = job.get("project_id") or job.get("id")
+        data["id"] = job.get("id")
+        data["requirements_preview"] = str(job.get("requirements") or "")[:200]
+        data["event_count"] = len(job.get("events") or [])
         data["steps"] = compute_steps(job)
         data["chat_count"] = len(job.get("chat", []))
         if with_events:
-            data["events"] = list(job["events"][-50:])
+            data["events"] = [
+                dict(e, index=i) for i, e in enumerate(job.get("events") or [])
+            ][-50:]
         return data
 
     def events_after(self, job_id: str, after: int) -> list[dict[str, Any]] | None:
@@ -193,16 +261,23 @@ class JobManager:
     # ---- resume -----------------------------------------------------------
     def resume(self, job_id: str) -> str:
         """Continue a failed build from its last checkpoint.
-        Returns: ok | not_found | not_failed | no_checkpoint"""
-        job = self.get(job_id)
-        if job is None:
-            return "not_found"
-        if job["status"] != "failed":
-            return "not_failed"
-        if not (self.output_root / job_id / "checkpoint.json").is_file():
-            return "no_checkpoint"
+        Returns: ok | not_found | not_failed | no_checkpoint | locked
+
+        The status check and transition happen atomically under the lock, so
+        simultaneous Resume clicks queue exactly one run. A distributed
+        Redis lock (when configured) is claimed in _run as a second guard.
+        """
         with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return "not_found"
+            if job.get("status") != "failed":
+                return "not_failed"
+            if not (self.output_root / job_id / "checkpoint.json").is_file():
+                return "no_checkpoint"
             job.update(status="queued", error=None, finished_at=None)
+        if self.redis is not None:
+            self.redis.set_job_state(job_id, {"status": "queued", "resuming": True})
         try:
             node = json.loads((self.output_root / job_id / "checkpoint.json")
                               .read_text(encoding="utf-8")).get("resume_node", "?")
@@ -279,18 +354,50 @@ class JobManager:
         self._save(job)
 
     # ---- worker -----------------------------------------------------------
+    def _public_error(self, message: str | None) -> str | None:
+        if not message:
+            return message
+        return str(message).replace(str(self.output_root), "<workspace>")[:1000]
+
     def _run(self, job_id: str, resume: bool = False) -> None:
         job = self._jobs[job_id]
-        
-       
-        
+
+        # Distributed lock: two servers/workers must never run the same job.
+        lock_token = None
+        stop_hb = threading.Event()
+        if self.redis is not None and self.redis.enabled:
+            lock_token = self.redis.acquire_lock(f"job:{job_id}", ttl=300)
+            if not lock_token:
+                self._notify(job_id, "resume",
+                             "Another worker is already running this project; duplicate run skipped.",
+                             "warning")
+                return
+
+            def _heartbeat() -> None:
+                while not stop_hb.wait(100):
+                    self.redis.extend_lock(f"job:{job_id}", lock_token, ttl=300)
+
+            threading.Thread(target=_heartbeat, daemon=True).start()
+
+        last_node: list[str | None] = [None]
+
         def on_event(event: dict[str, Any]) -> None:
             with self._lock:
                 if len(job["events"]) < MAX_EVENTS:
                     job["events"].append(event)
                 job["current_node"] = event.get("node")
+            if self.redis is not None and event.get("node") != last_node[0]:
+                last_node[0] = event.get("node")
+                self.redis.set_job_state(job_id, {
+                    "status": "running", "current_node": event.get("node"),
+                    "project_id": job_id})
 
-        job["status"] = "running"
+        with self._lock:
+            job["status"] = "running"
+        if self.redis is not None:
+            self.redis.set_job_state(job_id, {"status": "running",
+                                              "current_node": job.get("current_node"),
+                                              "project_id": job_id})
         try:
             runner = self._runner
             if runner is None:
@@ -303,7 +410,9 @@ class JobManager:
                 on_event=on_event,
                 **extra,
             ))
-            job["error"] = final.get("error")
+            job["error"] = self._public_error(final.get("error"))
+            if final.get("stages"):
+                job["stages"] = final["stages"]
             job["result"] = final.get("result")
             if final.get("status", "failed") == "failed" and not job["result"]:
                 job["result"] = {
@@ -329,9 +438,17 @@ class JobManager:
                     job["current_node"] = previous_node
         except Exception as exc:
             job["status"] = "failed"
-            job["error"] = str(exc)
+            job["error"] = self._public_error(f"Build failed: {exc}")
+            self._notify(job_id, "fail", f"Build failed: {exc}", "error")
         finally:
             job["finished_at"] = time.time()
+            stop_hb.set()
+            if self.redis is not None:
+                self.redis.set_job_state(job_id, {
+                    "status": job["status"], "current_node": job.get("current_node"),
+                    "error": job.get("error"), "project_id": job_id})
+                if lock_token:
+                    self.redis.release_lock(f"job:{job_id}", lock_token)
             self._save(job)
 
         if (job["status"] in ("completed", "completed_with_warnings")

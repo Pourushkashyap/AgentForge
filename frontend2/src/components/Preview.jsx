@@ -11,14 +11,18 @@ function CodeView({ id, reload, onCopy }) {
   const [q, setQ] = useState('')
   const [closed, setClosed] = useState({})
 
-  useEffect(() => { api.files(id).then(setFiles).catch(() => setFiles([])) }, [id, reload])
+  useEffect(() => { setSel(null); setSrc(''); api.files(id).then(setFiles).catch(() => setFiles([])) }, [id, reload])
   useEffect(() => {
-    if (files?.length && !sel) setSel(files.find((f) => /readme/i.test(f)) || files[0])
+    if (files?.length && (!sel || !files.includes(sel))) setSel(files.find((f) => /readme/i.test(f)) || files[0])
   }, [files, sel])
   useEffect(() => {
     if (!sel) return
+    let stale = false
     setSrc('Loading…')
-    api.file(id, sel).then((t) => setSrc(typeof t === 'string' ? t : JSON.stringify(t, null, 2))).catch((e) => setSrc(e.message))
+    api.file(id, sel)
+      .then((t) => { if (!stale) setSrc(typeof t === 'string' ? t : JSON.stringify(t, null, 2)) })
+      .catch((e) => { if (!stale) setSrc(e.message) })
+    return () => { stale = true }
   }, [id, sel, reload])
 
   const groups = useMemo(() => {
@@ -38,7 +42,7 @@ function CodeView({ id, reload, onCopy }) {
   const lines = src.split('\n')
   return (
     <div className="flex h-full min-h-0">
-      <div className="flex w-60 shrink-0 flex-col border-r border-seam">
+      <div className="flex w-40 shrink-0 flex-col border-r border-seam sm:w-60">
         <div className="relative p-2">
           <Icon n="search" className="pointer-events-none absolute left-4 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-mist" />
           <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter files" aria-label="Filter files"
@@ -107,9 +111,15 @@ export default function Preview({ id, job, view, reload, refresh, onCopy }) {
   if (!id) body = center(<Icon n="eye" className="h-8 w-8 text-mist" />, 'No preview yet', 'Describe your idea in Agent Chat to start a build.')
   else if (!job || ['queued', 'running'].includes(job.status)) body = center(<Spinner className="h-6 w-6" />, 'Building your website', 'The live preview appears here as soon as the build finishes.')
   else if (!done) body = center(<Icon n="alert" className="h-8 w-8 text-bad" />, 'Build stopped before the preview', 'Resume the build from the Flow tab.')
-  else if (st === 'ready') body = (
+  else if (st === 'ready' && pv?.url) body = (
     <div className={`flex h-full justify-center overflow-auto ${framed ? 'bg-ink p-3' : ''}`}>
+      {/* Sandbox: generated apps run untrusted LLM code. allow-same-origin
+          is required for their localStorage auth state and is safe here
+          only because the preview is served from a different origin
+          (own port) than this host UI. */}
       <iframe key={`${reload}-${k}`} src={pv.url} title="Website preview" style={{ width }}
+        sandbox="allow-scripts allow-forms allow-same-origin allow-popups"
+        referrerPolicy="no-referrer"
         className={`h-full max-w-full bg-white transition-[width] duration-300 ${framed ? 'rounded-xl border border-seam' : ''}`} />
     </div>
   )
@@ -129,9 +139,9 @@ export default function Preview({ id, job, view, reload, refresh, onCopy }) {
             ))}
           </div>
           <div className="flex min-w-0 flex-1 items-center gap-2 rounded-xl bg-ink px-3 py-1.5 font-mono text-xs text-mist">
-            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand-light" /><span className="truncate">{pv.url.startsWith('data:') ? 'Demo preview' : pv.url}</span>
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand-light" /><span className="truncate">{(pv.url || '').startsWith('data:') ? 'Demo preview' : (pv.url || '')}</span>
           </div>
-          {!pv.url.startsWith('data:') && <IconBtn icon="copy" title="Copy preview URL" onClick={() => onCopy(pv.url, 'URL copied')} />}
+          {pv.url && !(pv.url || '').startsWith('data:') && <IconBtn icon="copy" title="Copy preview URL" onClick={() => onCopy(pv.url, 'URL copied')} />}
           <IconBtn icon="refresh" title="Reload preview" onClick={() => setK(k + 1)} />
           <IconLink icon="ext" title="Open in new tab" href={pv.url} target="_blank" rel="noreferrer" />
           <IconBtn icon="stop" title="Stop preview" disabled={busy} onClick={() => act(api.stopPreview)} />

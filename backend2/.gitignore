@@ -1,4 +1,5 @@
 .env
+.dev_secret
 __pycache__/
 .pytest_cache/
 node_modules/

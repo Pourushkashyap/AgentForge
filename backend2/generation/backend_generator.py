@@ -341,6 +341,16 @@ def build_planned_routes(endpoints, models):
 
         return None
 
+    def _is_auth_endpoint(ep) -> bool:
+        item = ep if isinstance(ep, dict) else ep.model_dump()
+        return normalize_action_endpoint(
+            str(item.get("method", "")).upper(),
+            str(item.get("path", "")).strip().rstrip("/"),
+            item.get("endpoint_type"),
+        ) is not None
+
+    auth_present = any(_is_auth_endpoint(ep) for ep in endpoints)
+
     for endpoint in endpoints:
         data = endpoint if isinstance(endpoint, dict) else endpoint.model_dump()
         method = str(data.get("method", "")).upper()
@@ -396,6 +406,17 @@ def build_planned_routes(endpoints, models):
             raise ValueError(
                 f"No planned model matches endpoint: {method} {path}. "
                 f"Available models: {[m['name'] for m in models]}"
+            )
+
+        if collection == "users" and auth_present:
+            # Generic CRUD on the auth collection would return password
+            # hashes. Auth flows have dedicated handlers; fail loudly
+            # instead of shipping that leak.
+            raise ValueError(
+                f"Endpoint {method} {path} would expose the users collection "
+                "(including password hashes). Remove the generic users CRUD "
+                "endpoint from the plan; /api/auth/* handlers are generated "
+                "separately when authentication is enabled."
             )
 
 

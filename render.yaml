@@ -1,0 +1,41 @@
+# AgentForge on Render: Flask API (web) + built frontend (static site).
+# Redis: create a managed Redis/Key-Value instance separately and set
+# REDIS_URL on the web service (see README "Redis coordination").
+# IMPORTANT: run ONE gunicorn worker (--workers 1). Job execution pools and
+# locks are in-process; Redis locks coordinate across processes, but job
+# state/history still assume a single server process sharing one disk.
+services:
+  - type: web
+    name: agentforge-api
+    runtime: python
+    rootDir: backend2
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app --workers 1 --worker-class gthread --threads 16 --timeout 0
+    envVars:
+      - key: AGENTFORGE_API_TOKEN
+        sync: false  # required in production; generate a long random value
+      - key: PREVIEW_ENABLED
+        value: "0"   # live preview servers cannot be reached by remote browsers
+      - key: REDIS_ENABLED
+        value: "1"
+      - key: REDIS_URL
+        sync: false  # e.g. rediss://... from your managed Redis provider
+      - key: GROQ_API_KEY
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_KEY
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false  # your static site's origin, e.g. https://agentforge-ui.onrender.com
+  - type: web
+    name: agentforge-ui
+    runtime: static
+    buildCommand: cd frontend2 && npm install && npm run build
+    staticPublishPath: frontend2/dist
+    envVars:
+      - key: VITE_API_URL
+        sync: false  # https://agentforge-api.onrender.com (no trailing slash)
+      # NOTE: a VITE_API_TOKEN baked into a browser bundle is visible to
+      # anyone who downloads the JS. It stops casual abuse; it is not a
+      # substitute for real per-user authentication.

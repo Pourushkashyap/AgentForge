@@ -354,6 +354,13 @@ async def call_groq(
 
     while True:
         ticket = await bucket.reserve(estimated_total)
+        settled = False
+
+        async def _settle(tokens: int) -> None:
+            nonlocal settled
+            if not settled:
+                settled = True
+                await bucket.adjust(ticket, tokens)
 
         try:
             request_args: dict[str, Any] = {
@@ -376,7 +383,7 @@ async def call_groq(
             )
 
             if not response.choices:
-                await bucket.adjust(ticket, 0)
+                await _settle(0)
                 raise GroqGatewayError(
                     "Groq returned no response choices."
                 )
@@ -392,8 +399,7 @@ async def call_groq(
                 else None
             )
 
-            await bucket.adjust(
-                ticket,
+            await _settle(
                 actual_total
                 if actual_total is not None
                 else estimated_total,
@@ -462,7 +468,7 @@ async def call_groq(
 
 
         except RateLimitError as exc:
-            await bucket.adjust(ticket, 0)
+            await _settle(0)
 
             limit_kind = _rate_limit_kind(exc)
 
@@ -515,7 +521,7 @@ async def call_groq(
             APITimeoutError,
             InternalServerError,
         ) as exc:
-            await bucket.adjust(ticket, 0)
+            await _settle(0)
 
             if attempt >= MAX_RETRIES:
                 raise GroqGatewayError(
@@ -546,7 +552,7 @@ async def call_groq(
             await asyncio.sleep(wait_seconds)
 
         except BadRequestError as exc:
-            await bucket.adjust(ticket, 0)
+            await _settle(0)
             failed = _failed_generation(exc)
             if failed is None:
                 raise  # a real request error: nothing to rescue
@@ -570,6 +576,16 @@ async def call_groq(
 
         except Exception:
             raise
+
+        finally:
+            # Every path out of an attempt (return / raise / continue /
+            # cancellation) must settle its reservation exactly once, or
+            # phantom TPM usage starves later calls for a full window.
+            if not settled:
+                try:
+                    await asyncio.shield(_settle(0))
+                except Exception:
+                    pass
 
 
 async def close_groq_client() -> None:

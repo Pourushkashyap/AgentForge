@@ -188,7 +188,7 @@ async def api_analysis_node(state, config=None):
             frontend_dir, state["frontend_plan"],
             merge_requirements(planned, servable), unsupported)
         if rewritten:
-            _validate_frontend_build(frontend_dir)
+            await asyncio.to_thread(_validate_frontend_build, frontend_dir)
             detected = analyze_frontend_api_requirements(frontend_dir)
             servable, unsupported = split_unsupported(detected)
 
@@ -307,7 +307,8 @@ async def validate_node(state, config=None):
 
     # Heuristic data-flow findings must not turn a build that is otherwise fine into a dead end:
     # once the auto-fixer had its attempts, whatever is left is reported as a warning.
-    if state.get("debug_attempts", 0) >= options["max_debug_attempts"]:
+    # (Only after real attempts: with max_debug_attempts=0 nothing was ever tried.)
+    if options["max_debug_attempts"] > 0 and state.get("debug_attempts", 0) >= options["max_debug_attempts"]:
         for issue in issues:
             if issue.get("code") in SOFT_CODES and issue["severity"] == "error":
                 issue["severity"] = "warning"

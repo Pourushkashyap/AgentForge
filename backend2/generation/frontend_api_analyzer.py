@@ -194,37 +194,81 @@ def _find_matching_brace(source: str, opening: int) -> int:
 
 
 
+def _read_fetch_options(source: str, cursor: int) -> str:
+    """Options-object text after a fetch URL argument ('' when absent)."""
+    while cursor < len(source) and source[cursor].isspace():
+        cursor += 1
+    if cursor >= len(source) or source[cursor] != ",":
+        return ""
+    cursor += 1
+    while cursor < len(source) and source[cursor].isspace():
+        cursor += 1
+    if cursor >= len(source) or source[cursor] != "{":
+        return ""
+    closing = _find_matching_brace(source, cursor)
+    return source[cursor + 1:] if closing == -1 else source[cursor + 1:closing]
+
+
+_ASSIGN_RE = re.compile(
+    r"""([A-Za-z_$][\w$]*)\s*=\s*(['"`])((?:\\.|(?!\2).)*?)\2""",
+    re.DOTALL,
+)
+_IDENT_FETCH_RE = re.compile(r"fetch\(\s*([A-Za-z_$][\w$]*)\s*([,)])")
+_TEMPLATE_VAR_RE = re.compile(r"\$\{([A-Za-z_$][\w$]*)\}")
+
+
+def _resolve_url(raw: str, assignments: list[tuple[int, str, str]], pos: int) -> str | None:
+    """Resolve one level of `${VAR}` interpolation and const-string variables."""
+    def lookup(name: str, before: int) -> str | None:
+        best = None
+        for apos, aname, value in assignments:
+            if aname == name and apos < before:
+                best = value
+        return best
+
+    def sub(match: re.Match) -> str:
+        value = lookup(match.group(1), pos)
+        return value if value is not None and "${" not in value else match.group(0)
+
+    # Unknown interpolations (${id}, ${productId}, ...) stay untouched:
+    # downstream normalization turns them into path parameters.
+    return _TEMPLATE_VAR_RE.sub(sub, raw)
+
+
 def _iter_fetch_calls(source: str):
-    """Yield (url, options) for fetch calls with nested option objects."""
+    """Yield (url, options) for fetch calls with nested option objects.
+
+    Handles direct literals (fetch('/api/books'), fetch(`/api/books/${id}`))
+    and indirect calls (const url = '/api/books'; fetch(url)) — the latter
+    were previously invisible, so their backend routes were never generated
+    while validation still reported success.
+    """
+    assignments = [(m.start(), m.group(1), m.group(3))
+                   for m in _ASSIGN_RE.finditer(source)]
+
     start_pattern = re.compile(
         r"""fetch\(\s*(['"`])(.*?)\1""",
         re.DOTALL,
     )
-
     for match in start_pattern.finditer(source):
-        url = match.group(2)
-        cursor = match.end()
-
-        while cursor < len(source) and source[cursor].isspace():
-            cursor += 1
-
-        if cursor >= len(source) or source[cursor] != ",":
-            yield url, ""
+        url = _resolve_url(match.group(2), assignments, match.start())
+        if url is None:
             continue
+        yield url, _read_fetch_options(source, match.end())
 
-        cursor += 1
-        while cursor < len(source) and source[cursor].isspace():
-            cursor += 1
-
-        if cursor >= len(source) or source[cursor] != "{":
-            yield url, ""
+    for match in _IDENT_FETCH_RE.finditer(source):
+        # The literal pattern above may have consumed the same call when the
+        # argument is a string assigned inline; identifiers only reach here.
+        raw = None
+        for apos, aname, value in assignments:
+            if aname == match.group(1) and apos < match.start():
+                raw = value
+        if raw is None:
             continue
-
-        closing = _find_matching_brace(source, cursor)
-        if closing == -1:
-            yield url, source[cursor + 1:]
-        else:
-            yield url, source[cursor + 1:closing]
+        url = _resolve_url(raw, assignments, match.start())
+        if url is None:
+            continue
+        yield url, _read_fetch_options(source, match.end(1))
 
 
 def _extract_response_fields(source: str) -> list[str]:

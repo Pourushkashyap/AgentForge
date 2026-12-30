@@ -57,6 +57,9 @@ class PipelineState(TypedDict, total=False):
     issues: list[dict[str, Any]]
     debug_attempts: int
 
+    # generation stages (workflow/stages.py records)
+    stages: list[dict[str, Any]]
+
     # bookkeeping
     status: str
     current_node: str

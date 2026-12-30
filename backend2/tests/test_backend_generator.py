@@ -187,3 +187,19 @@ def test_generated_routes_follow_backend_plan(tmp_path):
     assert '@app.post("/api/products"' in source
     assert '@app.get("/api/{collection}")' not in source
     assert '@app.delete("/api/{collection}/{record_id}")' not in source
+
+
+def test_generic_users_crud_is_refused_when_auth_is_present():
+    """GET /api/users would return password hashes; generation must fail
+    loudly instead of shipping that route when auth endpoints exist."""
+    import pytest
+
+    from generation.backend_generator import build_planned_routes
+
+    models = [{"name": "User", "collection": "users", "fields": []}]
+    endpoints = [
+        {"method": "POST", "path": "/api/auth/login"},
+        {"method": "GET", "path": "/api/users"},
+    ]
+    with pytest.raises(ValueError, match="password hashes"):
+        build_planned_routes(endpoints, models)

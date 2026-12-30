@@ -76,3 +76,43 @@ def test_analyzer_extracts_static_json_body_fields(tmp_path):
     )
 
     assert set(post_requirement["request_fields"]) == {"name", "price"}
+
+
+def test_analyzer_detects_indirect_fetch_via_variable(tmp_path):
+    """fetch(url) where url is a const string must not be invisible:
+    that blindness shipped a missing GET /api/books route as 'completed'."""
+    (tmp_path / "api.js").write_text(
+        """
+        export async function listBooks() {
+            const url = '/api/books';
+            const response = await fetch(url);
+            return response.json();
+        }
+        export async function createBook(data) {
+            const url = '/api/books';
+            return fetch(url, { method: 'POST', body: JSON.stringify(data) });
+        }
+        """,
+        encoding="utf-8",
+    )
+
+    requirements = analyze_frontend_api_requirements(tmp_path)
+    detected = {(item["method"], item["path"]) for item in requirements}
+    assert ("GET", "/api/books") in detected
+    assert ("POST", "/api/books") in detected
+
+
+def test_analyzer_resolves_template_base_variable(tmp_path):
+    (tmp_path / "api.js").write_text(
+        """
+        const API = '/api';
+        export async function listBooks() {
+            return fetch(`${API}/books`);
+        }
+        """,
+        encoding="utf-8",
+    )
+
+    requirements = analyze_frontend_api_requirements(tmp_path)
+    detected = {(item["method"], item["path"]) for item in requirements}
+    assert ("GET", "/api/books") in detected

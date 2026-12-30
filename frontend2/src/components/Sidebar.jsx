@@ -4,15 +4,28 @@ import { DOT, Icon, IconBtn, Logo, ago, projectTitle } from './ui'
 
 const FILTERS = [['all', 'All'], ['running', 'Running'], ['done', 'Done'], ['failed', 'Failed']]
 const bucket = (s) => (['queued', 'running'].includes(s) ? 'running' : s === 'failed' ? 'failed' : 'done')
-const label = (s) => ({ queued: 'Queued', running: 'Building', completed: 'Ready', completed_with_warnings: 'Warnings', failed: 'Failed' }[s] || s.replace(/_/g, ' '))
+const label = (s) => ({ queued: 'Queued', running: 'Building', completed: 'Ready', completed_with_warnings: 'Warnings', failed: 'Failed' }[s] || String(s ?? 'Unknown').replace(/_/g, ' '))
+const pidOf = (p) => p?.project_id || p?.id
 
 export default function Sidebar({ open, projects, activeId, online, onSelect, onNew, onRebuild, onRetry, onClose }) {
   const [q, setQ] = useState('')
   const [filter, setFilter] = useState('all')
 
-  const shown = useMemo(() => projects.filter((p) =>
+  // Defense in depth: never render the same project twice, whatever the
+  // payload contained (backend idempotency is the primary guarantee).
+  const unique = useMemo(() => {
+    const seen = new Set()
+    return (Array.isArray(projects) ? projects : []).filter((p) => {
+      const id = pidOf(p)
+      if (!id || seen.has(id)) return false
+      seen.add(id)
+      return true
+    })
+  }, [projects])
+
+  const shown = useMemo(() => unique.filter((p) =>
     (filter === 'all' || bucket(p.status) === filter) &&
-    projectTitle(p).toLowerCase().includes(q.trim().toLowerCase())), [projects, q, filter])
+    projectTitle(p).toLowerCase().includes(q.trim().toLowerCase())), [unique, q, filter])
 
   return (
     <aside aria-label="Projects" className={`absolute z-30 h-full shrink-0 overflow-hidden bg-steel transition-all duration-300 lg:relative ${open ? 'w-64 border-r border-seam' : 'w-0'}`}>
@@ -46,10 +59,10 @@ export default function Sidebar({ open, projects, activeId, online, onSelect, on
         </div>
 
         <nav className="relative mt-3 flex-1 space-y-0.5 overflow-y-auto px-2 pb-4">
-          {projects.length === 0 && <p className="px-3 py-2 text-sm text-mist">No projects yet. Describe an idea in Agent Chat to start your first build.</p>}
-          {projects.length > 0 && shown.length === 0 && <p className="px-3 py-2 text-sm text-mist">No projects match.</p>}
+          {unique.length === 0 && <p className="px-3 py-2 text-sm text-mist">No projects yet. Describe an idea in Agent Chat to start your first build.</p>}
+          {unique.length > 0 && shown.length === 0 && <p className="px-3 py-2 text-sm text-mist">No projects match.</p>}
           {shown.map((p) => (
-            <div key={p.id} className="group relative">
+            <div key={pidOf(p)} className="group relative">
               <button onClick={() => onSelect(p.id)} aria-current={p.id === activeId ? 'page' : undefined}
                 className={`w-full rounded-xl px-3 py-2 text-left transition ${p.id === activeId ? 'bg-plate shadow-[inset_2px_0_0_#8B5CF6]' : 'hover:bg-plate/60'}`}>
                 <span className="flex items-center gap-2">
@@ -70,7 +83,7 @@ export default function Sidebar({ open, projects, activeId, online, onSelect, on
           <span className={`h-2 w-2 rounded-full ${USE_MOCK ? 'bg-warn' : online ? 'bg-ok' : 'bg-bad'}`} />
           <span>{USE_MOCK ? 'Demo mode, no backend' : online ? 'Backend connected' : 'Backend offline'}</span>
           {!USE_MOCK && !online && <button onClick={onRetry} className="ml-auto rounded px-1.5 py-0.5 text-brand-light hover:bg-plate">Retry</button>}
-          {(USE_MOCK || online) && <span className="ml-auto">{projects.length} {projects.length === 1 ? 'project' : 'projects'}</span>}
+          {(USE_MOCK || online) && <span className="ml-auto">{unique.length} {unique.length === 1 ? 'project' : 'projects'}</span>}
         </div>
       </div>
     </aside>
