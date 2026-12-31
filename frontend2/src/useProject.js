@@ -10,6 +10,7 @@ export default function useProject(id) {
   const [job, setJob] = useState(null)
   const [chat, setChat] = useState([])
   const [error, setError] = useState('')
+  const [chatError, setChatError] = useState('')
   const [wake, setWake] = useState(0)
   const cur = useRef(id)
   cur.current = id
@@ -30,8 +31,10 @@ export default function useProject(id) {
     if (DONE.includes(j.status)) {
       try {
         c = await api.chat(id)
-      } catch {
-        c = null // chat history is secondary: never discard a good job fetch
+        if (cur.current === id) setChatError('')
+      } catch (e) {
+        c = null // never discard a good job fetch, but DO surface the failure
+        if (cur.current === id) setChatError(e.message || 'Could not load conversation history.')
       }
     }
     if (cur.current !== id) return { j, c }
@@ -47,7 +50,7 @@ export default function useProject(id) {
   }, [load])
 
   useEffect(() => {
-    setJob(null); setChat([]); setError('')
+    setJob(null); setChat([]); setError(''); setChatError('')
     stoppedRef.current = false
     if (!id) return
     let stop = false, timer, errors = 0
@@ -67,5 +70,5 @@ export default function useProject(id) {
     return () => { stop = true; clearTimeout(timer) }
   }, [id, load, wake])
 
-  return { job, chat, setChat, refresh, error }
+  return { job, chat, setChat, refresh, error, chatError }
 }

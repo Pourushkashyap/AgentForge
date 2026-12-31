@@ -42,7 +42,15 @@ async function req(path, { body, timeoutMs = 30000, ...opts } = {}) {
 
 const real = {
   health: () => req('/health'),
-  list: async () => (await req('/api/projects')).projects,
+  list: async () => {
+    const data = await req('/api/projects')
+    if (!Array.isArray(data?.projects)) {
+      const err = new Error('Unexpected response from the server while loading project history.')
+      err.status = 502
+      throw err
+    }
+    return data.projects
+  },
   // idempotencyKey: reuse one key across retries of the SAME create intent
   // so a lost response cannot spawn a duplicate project (Phase 5).
   create: (requirements, options, idempotencyKey) =>
@@ -54,7 +62,15 @@ const real = {
   resume: (id) => req(`/api/projects/${enc(id)}/resume`, { method: 'POST' }),
   startPreview: (id) => req(`/api/projects/${enc(id)}/preview`, { method: 'POST' }),
   stopPreview: (id) => req(`/api/projects/${enc(id)}/preview`, { method: 'DELETE' }),
-  chat: async (id) => (await req(`/api/projects/${enc(id)}/chat`)).messages,
+  chat: async (id) => {
+    const data = await req(`/api/projects/${enc(id)}/chat`)
+    if (!Array.isArray(data?.messages)) {
+      const err = new Error('Unexpected response while loading this conversation.')
+      err.status = 502
+      throw err
+    }
+    return data.messages
+  },
   send: (id, message) => req(`/api/projects/${enc(id)}/chat`, { method: 'POST', body: { message } }),
   files: async (id) => (await req(`/api/projects/${enc(id)}/files`)).files,
   file: (id, path) => req(`/api/projects/${enc(id)}/files/${path.split('/').map(encodeURIComponent).join('/')}`),

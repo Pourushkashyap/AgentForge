@@ -37,13 +37,14 @@ export default function App() {
   const [tab, setTab] = useState('flow')                // 'flow' | 'preview' | 'code'
   const [opts, setOpts] = useState(DEFAULT_OPTS)
   const [online, setOnline] = useState(true)
+  const [listError, setListError] = useState('')
   const [creating, setCreating] = useState(false)
   const [resuming, setResuming] = useState(false)
   const [notice, setNotice] = useState('')
   const [reload, setReload] = useState(0)
   const [toast, setToast] = useState('')
   const toastTimer = useRef(null)
-  const { job, chat, setChat, refresh, error } = useProject(activeId)
+  const { job, chat, setChat, refresh, error, chatError } = useProject(activeId)
 
   const flash = useCallback((msg) => {
     setToast(msg); clearTimeout(toastTimer.current)
@@ -54,7 +55,7 @@ export default function App() {
   const restoredRef = useRef(false)
   const loadList = useCallback(() => api.list().then((l) => {
     const clean = dedupeList(l)
-    setProjects(clean); setOnline(true)
+    setProjects(clean); setOnline(true); setListError('')
     // Restore the last active project (backend list is authoritative for
     // the projects themselves; only the "which one was open" pointer is local).
     if (!restoredRef.current) {
@@ -62,7 +63,10 @@ export default function App() {
       const last = localStorage.getItem('af:lastProject')
       if (last && clean.some((p) => pidOf(p) === last)) setActiveId(last)
     }
-  }).catch(() => setOnline(false)), [])
+  }).catch((e) => {
+    setOnline(false)
+    setListError(e.message || 'Could not load your project history.')
+  }), [])
   useEffect(() => { loadList() }, [loadList])
 
   useEffect(() => {
@@ -161,7 +165,7 @@ export default function App() {
     <div className="flex h-full flex-col overflow-hidden">
       <div className="relative flex min-h-0 flex-1">
         {sidebar && <div className="fixed inset-0 z-20 bg-black/70 lg:hidden" onClick={() => setSidebar(false)} aria-hidden="true" />}
-        <Sidebar open={sidebar} projects={projects} activeId={activeId} online={online}
+        <Sidebar open={sidebar} projects={projects} activeId={activeId} online={online} listError={listError}
           onSelect={open} onNew={newProject} onRebuild={rebuild} onRetry={loadList} onClose={() => setSidebar(false)} />
 
         <main className="flex min-w-0 flex-1">
@@ -186,8 +190,8 @@ export default function App() {
           </section>
 
           <ChatPanel key={activeId || 'new'} className={`${mobileView === 'chat' ? 'flex' : 'hidden'} ${chatOpen ? 'lg:flex' : 'lg:hidden'} w-full lg:w-[360px] lg:shrink-0`}
-            id={activeId} job={activeId ? job : null} chat={chat} error={notice || error} creating={creating} resuming={resuming}
-            online={online} onRetry={loadList} onGenerate={generate} onSend={send} onResume={resume} onRebuild={() => job && rebuild(job)}
+            id={activeId} job={activeId ? job : null} chat={chat} error={notice || error} chatError={chatError} creating={creating} resuming={resuming}
+            online={online} onRetry={loadList} onRetryChat={refresh} onGenerate={generate} onSend={send} onResume={resume} onRebuild={() => job && rebuild(job)}
             onShowPreview={previewRun} onCopy={copy} onCollapse={() => setChatOpen(false)} onMenu={() => setSidebar(true)} />
         </main>
       </div>

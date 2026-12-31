@@ -58,7 +58,7 @@ function BuildStatus({ id, job, resuming, onResume, onRebuild, onShowPreview }) 
   )
 }
 
-export default function ChatPanel({ className = '', id, job, chat, error, creating, resuming, online, onRetry, onGenerate, onSend, onResume, onRebuild, onShowPreview, onCopy, onCollapse, onMenu }) {
+export default function ChatPanel({ className = '', id, job, chat, error, chatError, creating, resuming, online, onRetry, onRetryChat, onGenerate, onSend, onResume, onRebuild, onShowPreview, onCopy, onCollapse, onMenu }) {
   const [text, setText] = useState('')
   const end = useRef(null)
   useEffect(() => { end.current?.scrollIntoView({ behavior: 'smooth' }) }, [job?.status, chat.length, chat.at(-1)?.status, id])
@@ -132,6 +132,12 @@ export default function ChatPanel({ className = '', id, job, chat, error, creati
             {m.status !== 'working' && m.content && <IconBtn icon="copy" title="Copy reply" className="h-7 w-7 opacity-0 transition focus:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100" onClick={() => onCopy(m.content, 'Reply copied')} />}
           </div>
         ))}
+        {chatError && (
+          <div role="alert" className="flex flex-wrap items-center gap-2 rounded-xl border border-bad/40 bg-bad/10 p-3 text-sm text-bad">
+            <p className="min-w-0 flex-1">Couldn’t load this conversation: {chatError}</p>
+            {onRetryChat && <Btn size="sm" variant="outline" icon="refresh" onClick={onRetryChat}>Retry</Btn>}
+          </div>
+        )}
         {error && <p role="alert" className="rounded-xl border border-bad/40 bg-bad/10 p-3 text-sm text-bad">{error}</p>}
         <div ref={end} />
       </div>

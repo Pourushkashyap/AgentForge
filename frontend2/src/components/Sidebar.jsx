@@ -7,7 +7,7 @@ const bucket = (s) => (['queued', 'running'].includes(s) ? 'running' : s === 'fa
 const label = (s) => ({ queued: 'Queued', running: 'Building', completed: 'Ready', completed_with_warnings: 'Warnings', failed: 'Failed' }[s] || String(s ?? 'Unknown').replace(/_/g, ' '))
 const pidOf = (p) => p?.project_id || p?.id
 
-export default function Sidebar({ open, projects, activeId, online, onSelect, onNew, onRebuild, onRetry, onClose }) {
+export default function Sidebar({ open, projects, activeId, online, listError, onSelect, onNew, onRebuild, onRetry, onClose }) {
   const [q, setQ] = useState('')
   const [filter, setFilter] = useState('all')
 
@@ -59,7 +59,14 @@ export default function Sidebar({ open, projects, activeId, online, onSelect, on
         </div>
 
         <nav className="relative mt-3 flex-1 space-y-0.5 overflow-y-auto px-2 pb-4">
-          {unique.length === 0 && <p className="px-3 py-2 text-sm text-mist">No projects yet. Describe an idea in Agent Chat to start your first build.</p>}
+          {listError && unique.length === 0 && (
+            <div role="alert" className="rounded-xl border border-bad/40 bg-bad/10 p-3">
+              <p className="text-sm font-medium text-bad">Couldn’t load your project history</p>
+              <p className="mt-1 whitespace-pre-wrap text-xs text-mist">{listError}</p>
+              <button onClick={onRetry} className="mt-2 rounded-lg bg-plate px-2.5 py-1 text-xs font-medium text-fog hover:bg-seam">Retry</button>
+            </div>
+          )}
+          {!listError && unique.length === 0 && <p className="px-3 py-2 text-sm text-mist">No projects yet. Describe an idea in Agent Chat to start your first build.</p>}
           {unique.length > 0 && shown.length === 0 && <p className="px-3 py-2 text-sm text-mist">No projects match.</p>}
           {shown.map((p) => (
             <div key={pidOf(p)} className="group relative">
