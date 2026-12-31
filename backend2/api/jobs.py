@@ -79,6 +79,9 @@ class JobManager:
         self.output_root.mkdir(parents=True, exist_ok=True)
         self._jobs: dict[str, dict[str, Any]] = {}
         self._idempotency: dict[str, str] = {}  # client key -> job_id
+        # Persistent-history status for /health (set by attach_supabase).
+        self.supabase_status: dict[str, Any] = {
+            "state": "local-only", "host": None, "error": None, "jobs": 0}
         self._lock = threading.RLock()
         try:
             from core.redis_client import get_redis_service
@@ -297,8 +300,21 @@ class JobManager:
 
     # ---- chat (human in the loop) ----------------------------------------
     def chat_history(self, job_id: str) -> list[dict[str, Any]] | None:
+        """Saved conversation in chronological order, duplicates removed
+        by message id (restore/merge paths must never double-render)."""
         job = self.get(job_id)
-        return None if job is None else list(job["chat"])
+        if job is None:
+            return None
+        seen: set[str] = set()
+        history = []
+        for message in job.get("chat") or []:
+            mid = message.get("id")
+            if mid is not None:
+                if mid in seen:
+                    continue
+                seen.add(mid)
+            history.append(message)
+        return history
 
     def submit_chat(self, job_id: str, message: str) -> tuple[str, dict[str, Any] | None]:
         """Returns (code, turn). code: ok | not_found | not_ready | busy."""

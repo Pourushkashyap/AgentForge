@@ -73,29 +73,36 @@ def create_app(job_manager: JobManager | None = None) -> Flask:
         attach_supabase(manager)  # history survives restarts when Supabase is configured
     app.config["JOB_MANAGER"] = manager
 
-    try:
-        from flask_cors import CORS
+    # --- CORS ---------------------------------------------------------------
+    # Built-in origins are ALWAYS allowed; CORS_ORIGINS env only *adds* to
+    # them (union, never replacement). Previously the env var replaced the
+    # defaults wholesale, so a stale Render value (an old Vercel preview
+    # origin) silently locked the production frontend out.
+    from flask_cors import CORS  # fail fast at startup if missing in prod
 
-        default_origins = (
-            "http://localhost:5173,"
-            "http://localhost:5174,"
-            "http://127.0.0.1:5173,"
-            "http://127.0.0.1:5174,"
-            "https://agent-forge-sigma-five.vercel.app"
-        )
+    default_origins = [
+        "http://localhost:5173",
+        "http://localhost:5174",
+        "http://127.0.0.1:5173",
+        "http://127.0.0.1:5174",
+        "https://agent-forge-sigma-five.vercel.app",
+    ]
 
-        raw = os.getenv("CORS_ORIGINS", default_origins)
+    def _clean(origin: str) -> str:
+        return origin.strip().strip('"').strip("'").rstrip("/")
 
-        origins = [
-            origin.strip().rstrip("/")
-            for origin in raw.split(",")
-            if origin.strip()
-        ]
+    env_origins = [_clean(o) for o in os.getenv("CORS_ORIGINS", "").split(",")]
+    origins = list(dict.fromkeys(o for o in default_origins + env_origins if o))
 
-        CORS(app, origins=origins)
-
-    except ImportError:
-        logger.warning("flask-cors not installed; CORS disabled.")
+    CORS(
+        app,
+        resources={r"/*": {"origins": origins}},
+        methods=["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"],
+        allow_headers=["Authorization", "Content-Type", "X-API-Token"],
+        expose_headers=["Content-Disposition"],
+        max_age=600,
+    )
+    logger.info("CORS allowed origins: %s", ", ".join(origins))
 
     app.register_blueprint(routes)
     return app

@@ -46,6 +46,12 @@ def health():
         status["redis"] = _manager().redis.health()
     except Exception:
         status["redis"] = {"enabled": False, "status": "unknown"}
+    # Persistent-history diagnostics (no secrets): tells operators at a
+    # glance whether projects survive restarts via Supabase or disk-only.
+    try:
+        status["storage"] = _manager().supabase_status
+    except Exception:
+        status["storage"] = {"state": "unknown"}
     return jsonify(status)
 
 

@@ -39,12 +39,39 @@ LIST_LIMIT = 200
 TIMEOUT = 20
 
 
+def normalize_supabase_url(raw: str) -> str | None:
+    """Return a clean ``scheme://host`` base or None if unusable.
+
+    Tolerates the common paste mistakes behind Render's
+    'Name or service not known' DNS failures: surrounding quotes/space,
+    a missing scheme, a trailing slash, or a URL already ending in
+    ``/rest/v1``. Only the hostname is ever logged by callers.
+    """
+    value = (raw or "").strip().strip('"').strip("'").strip()
+    if not value or " " in value or '"' in value or "'" in value:
+        return None
+    if "://" not in value:
+        value = "https://" + value
+    try:
+        parsed = urllib.parse.urlparse(value)
+    except ValueError:
+        return None
+    host = parsed.hostname or ""
+    if not host or "." not in host:
+        return None
+    scheme = parsed.scheme if parsed.scheme in ("http", "https") else "https"
+    return f"{scheme}://{host}"
+
+
 class SupabaseStore:
     """Tiny client for Supabase's REST API (PostgREST), standard library only."""
 
     def __init__(self, url: str, key: str):
-        self.base = url.rstrip("/") + "/rest/v1"
-        self.key = key
+        normalized = normalize_supabase_url(url)
+        if normalized is None:
+            raise ValueError("Malformed SUPABASE_URL (check the Project URL in server env)")
+        self.base = normalized + "/rest/v1"
+        self.key = (key or "").strip().strip('"').strip("'")
 
     def _request(self, method: str, table: str, query: dict[str, str] | None = None,
                  body: Any = None, upsert: bool = False) -> Any:
@@ -65,6 +92,12 @@ class SupabaseStore:
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", "replace")[:300]
             raise RuntimeError(f"Supabase {method} {table} failed ({exc.code}): {detail}") from exc
+        except urllib.error.URLError as exc:
+            host = urllib.parse.urlparse(url).hostname
+            raise RuntimeError(
+                f"Supabase {method} {table} could not reach host {host!r} "
+                f"({exc.reason}). Check SUPABASE_URL on the server."
+            ) from exc
         return json.loads(raw) if raw else None
 
     def upsert_job(self, job_id: str, created_ts: float, data: dict[str, Any]) -> None:
@@ -147,14 +180,43 @@ def _jsonable(job: dict[str, Any]) -> dict[str, Any]:
 
 
 def attach_supabase(manager: Any, store: Any | None = None) -> bool:
-    """Wire Supabase persistence into a JobManager. Returns False if not configured."""
+    """Wire Supabase persistence into a JobManager. Returns False if not configured.
+
+    Sets manager.supabase_status ({state, host, error, jobs}) for /health:
+    disabled | malformed | error | ok. A failed initial history load is
+    retried in the background (see snapshot loop) so a transient DNS or
+    outage at boot does not permanently hide remote projects.
+    """
     if store is None:
-        url = os.getenv("SUPABASE_URL", "").strip()
-        key = os.getenv("SUPABASE_SERVICE_KEY", "").strip()
-        if not url or not key:
+        url = os.getenv("SUPABASE_URL", "")
+        key = os.getenv("SUPABASE_SERVICE_KEY", "").strip().strip('"').strip("'")
+        if not url.strip() or not key:
             logger.info("Supabase not configured; history is kept on local disk only.")
+            try:
+                manager.supabase_status = {"state": "disabled", "host": None,
+                                           "error": None, "jobs": 0}
+            except Exception:
+                pass
             return False
-        store = SupabaseStore(url, key)
+        normalized = normalize_supabase_url(url)
+        if normalized is None:
+            logger.error(
+                "SUPABASE_URL is malformed (starts %r); Supabase DISABLED, "
+                "history stays on local disk. Set it to the Project URL "
+                "from Supabase Settings, e.g. https://<project-ref>.supabase.co",
+                url.strip()[:40],
+            )
+            try:
+                manager.supabase_status = {"state": "malformed", "host": None,
+                                           "error": "SUPABASE_URL malformed", "jobs": 0}
+            except Exception:
+                pass
+            return False
+        store = SupabaseStore(normalized, key)
+        _status_host = urllib.parse.urlparse(normalized).hostname
+    else:
+        _status_host = getattr(store, "base", "").split("/")[2] \
+            if "://" in getattr(store, "base", "") else None
 
     original_save = manager._save
     original_root = manager.project_root
@@ -284,8 +346,23 @@ def attach_supabase(manager: Any, store: Any | None = None) -> bool:
         return original_dirs(job_id)
 
     # load history that is not on this machine's disk
-    try:
-        remote_jobs = store.list_jobs()
+    def _set_status(state: str, error: str | None = None) -> None:
+        try:
+            manager.supabase_status = {
+                "state": state, "host": _status_host, "error": error,
+                "jobs": len(remote_jobs) if state == "ok" else 0}
+        except Exception:
+            pass
+
+    def load_remote_history() -> bool:
+        """Merge remote projects into memory. True on success."""
+        nonlocal remote_jobs
+        try:
+            remote_jobs = store.list_jobs()
+        except Exception as exc:
+            _set_status("error", str(exc)[:300])
+            logger.warning("Could not load history from Supabase: %s", exc)
+            return False
         remote_ids = {str(d.get("id", "")) for d in remote_jobs}
         # projects that exist only on this machine (e.g. built on your PC) get uploaded once
         for job in list(manager._jobs.values()):
@@ -312,9 +389,13 @@ def attach_supabase(manager: Any, store: Any | None = None) -> bool:
             manager._jobs[job_id] = data
             if changed:
                 uploader.submit(push, _jsonable(data))
+        _set_status("ok")
         logger.info("Loaded %d project(s) from Supabase.", len(manager._jobs))
-    except Exception as exc:
-        logger.warning("Could not load history from Supabase: %s", exc)
+        return True
+
+    remote_jobs: list[dict[str, Any]] = []
+    history_loaded = load_remote_history()
+    manager.load_remote_history = load_remote_history
 
     for job in list(manager._jobs.values()):
         if job.get("status") == "failed":
@@ -326,10 +407,20 @@ def attach_supabase(manager: Any, store: Any | None = None) -> bool:
         logger.warning("CHECKPOINT_SECONDS is not a number; using 45s.")
         interval = 45.0
 
+    history_retries = [0]
+
     def snapshot_running_builds() -> None:
+        nonlocal history_loaded
         while True:
             time.sleep(interval)
             try:
+                # Reconnect path: if the boot-time history load failed
+                # (DNS blip, DB waking up), keep retrying for a while so
+                # projects reappear without a manual restart.
+                if not history_loaded and history_retries[0] < 24:
+                    history_retries[0] += 1
+                    if load_remote_history():
+                        history_loaded = True
                 for job in list(manager._jobs.values()):
                     if job.get("status") == "running":
                         uploader.submit(_safe_checkpoint, job["id"])
