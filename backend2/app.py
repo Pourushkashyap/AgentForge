@@ -76,14 +76,24 @@ def create_app(job_manager: JobManager | None = None) -> Flask:
     try:
         from flask_cors import CORS
 
-        raw = os.getenv(
-            "CORS_ORIGINS",
-            "http://localhost:5173,http://localhost:5174,"
-            "http://127.0.0.1:5173,http://127.0.0.1:5174","https://agent-forge-sigma-five.vercel.app",
+        default_origins = (
+            "http://localhost:5173,"
+            "http://localhost:5174,"
+            "http://127.0.0.1:5173,"
+            "http://127.0.0.1:5174,"
+            "https://agent-forge-sigma-five.vercel.app"
         )
-        # browsers send the origin without a trailing slash
-        origins = [o.strip().rstrip("/") for o in raw.split(",") if o.strip()]
+
+        raw = os.getenv("CORS_ORIGINS", default_origins)
+
+        origins = [
+            origin.strip().rstrip("/")
+            for origin in raw.split(",")
+            if origin.strip()
+        ]
+
         CORS(app, origins=origins)
+
     except ImportError:
         logger.warning("flask-cors not installed; CORS disabled.")
 
