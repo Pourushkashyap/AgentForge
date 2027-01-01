@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { USE_MOCK } from '../api'
 import { DOT, Icon, IconBtn, Logo, ago, projectTitle } from './ui'
 
@@ -7,9 +7,35 @@ const bucket = (s) => (['queued', 'running'].includes(s) ? 'running' : s === 'fa
 const label = (s) => ({ queued: 'Queued', running: 'Building', completed: 'Ready', completed_with_warnings: 'Warnings', failed: 'Failed' }[s] || String(s ?? 'Unknown').replace(/_/g, ' '))
 const pidOf = (p) => p?.project_id || p?.id
 
-export default function Sidebar({ open, projects, activeId, online, listError, onSelect, onNew, onRebuild, onRetry, onClose }) {
+export default function Sidebar({ open, projects, activeId, online, listError, onSelect, onNew, onRebuild, onDeleteProject, onRetry, onClose }) {
   const [q, setQ] = useState('')
   const [filter, setFilter] = useState('all')
+  // Row dropdown: rendered OUTSIDE the scrollable nav (fixed positioning
+  // from the button's rect) so it can never be clipped by the sidebar.
+  const [menu, setMenu] = useState(null)  // { id, project, style }
+
+  useEffect(() => {
+    if (!menu) return
+    const onKey = (e) => { if (e.key === 'Escape') setMenu(null) }
+    const onResize = () => setMenu(null)
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('resize', onResize)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('resize', onResize)
+    }
+  }, [menu])
+
+  const toggleMenu = (p, e) => {
+    const id = pidOf(p)
+    if (menu?.id === id) { setMenu(null); return }
+    const r = e.currentTarget.getBoundingClientRect()
+    const W = 200, H = 56
+    const left = Math.max(8, Math.min(r.right - W, window.innerWidth - W - 8))
+    const below = r.bottom + 6
+    const top = below + H > window.innerHeight - 8 ? Math.max(8, r.top - H - 6) : below
+    setMenu({ id, project: p, style: { top, left } })
+  }
 
   // Defense in depth: never render the same project twice, whatever the
   // payload contained (backend idempotency is the primary guarantee).
@@ -28,6 +54,7 @@ export default function Sidebar({ open, projects, activeId, online, listError, o
     projectTitle(p).toLowerCase().includes(q.trim().toLowerCase())), [unique, q, filter])
 
   return (
+    <>
     <aside aria-label="Projects" className={`absolute z-30 h-full shrink-0 overflow-hidden bg-steel transition-all duration-300 lg:relative ${open ? 'w-64 border-r border-seam' : 'w-0'}`}>
       <div className="relative flex h-full w-64 flex-col">
         <div className="pointer-events-none absolute inset-x-0 bottom-0 h-64 bg-[radial-gradient(circle_at_0%_100%,rgba(139,92,246,0.38),transparent_65%)]" aria-hidden="true" />
@@ -58,7 +85,7 @@ export default function Sidebar({ open, projects, activeId, online, listError, o
           </div>
         </div>
 
-        <nav className="relative mt-3 flex-1 space-y-0.5 overflow-y-auto px-2 pb-4">
+        <nav onScroll={() => menu && setMenu(null)} className="relative mt-3 flex-1 space-y-0.5 overflow-y-auto px-2 pb-4">
           {listError && unique.length === 0 && (
             <div role="alert" className="rounded-xl border border-bad/40 bg-bad/10 p-3">
               <p className="text-sm font-medium text-bad">Couldn’t load your project history</p>
@@ -74,11 +101,17 @@ export default function Sidebar({ open, projects, activeId, online, listError, o
                 className={`w-full rounded-xl px-3 py-2 text-left transition ${p.id === activeId ? 'bg-plate shadow-[inset_2px_0_0_#8B5CF6]' : 'hover:bg-plate/60'}`}>
                 <span className="flex items-center gap-2">
                   <span className={`h-2 w-2 shrink-0 rounded-full ${DOT[p.status] || 'bg-mist'}`} />
-                  <span className="truncate pr-8 text-sm">{projectTitle(p)}</span>
+                  <span className="truncate pr-16 text-sm">{projectTitle(p)}</span>
                 </span>
                 <span className="mt-0.5 flex gap-2 pl-4 text-xs text-mist">
                   <span>{label(p.status)}</span><span className="text-mist/60">{ago(p.created_at)}</span>
                 </span>
+              </button>
+              <button type="button" title="Project options" aria-haspopup="menu" aria-expanded={menu?.id === pidOf(p)}
+                aria-label={`Options for ${projectTitle(p)}`}
+                onClick={(e) => { e.stopPropagation(); toggleMenu(p, e) }}
+                className="absolute right-9 top-[5px] flex h-7 w-7 items-center justify-center rounded-lg border border-transparent text-mist opacity-0 transition hover:border-seam hover:bg-plate hover:text-fog focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/70 group-hover:opacity-100 [@media(hover:none)]:opacity-100">
+                <Icon n="more" className="h-4 w-4" />
               </button>
               <IconBtn icon="refresh" title="Rebuild with the same idea" onClick={() => onRebuild(p)}
                 className="absolute right-1.5 top-1.5 h-7 w-7 opacity-0 transition focus:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100" />
@@ -94,5 +127,21 @@ export default function Sidebar({ open, projects, activeId, online, listError, o
         </div>
       </div>
     </aside>
+
+    {menu && (
+      <>
+        <button aria-hidden="true" tabIndex={-1} onClick={() => setMenu(null)}
+          className="fixed inset-0 z-40 cursor-default" />
+        <div role="menu" aria-label="Project options" style={menu.style}
+          className="fixed z-50 w-[200px] rounded-[10px] border border-seam bg-steel p-1 shadow-lg shadow-black/50">
+          <button role="menuitem" autoFocus
+            onClick={() => { const p = menu.project; setMenu(null); onDeleteProject?.(p) }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium text-red-400 transition hover:bg-red-500/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/60">
+            <Icon n="trash" className="h-3.5 w-3.5 shrink-0 text-red-400" /> Delete Project
+          </button>
+        </div>
+      </>
+    )}
+    </>
   )
 }

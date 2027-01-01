@@ -138,6 +138,11 @@ class RedisService:
     def delete_job_state(self, job_id: str) -> None:
         self._safe(lambda c: c.delete(f"{PREFIX}job:{job_id}:state"))
 
+    def delete_project_state(self, project_id: str) -> None:
+        """Drop execution + stage mirrors for a deleted project (best effort)."""
+        self._safe(lambda c: c.delete(f"{PREFIX}job:{project_id}:state",
+                                      f"{PREFIX}project:{project_id}:stages"))
+
     # -- generation stage checkpoints (mirror; disk stays authoritative) --------
     def set_stage_state(self, project_id: str, stages: list[dict[str, Any]],
                         current_stage: str | None = None,

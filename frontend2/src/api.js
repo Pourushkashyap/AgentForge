@@ -59,6 +59,7 @@ const real = {
       body: { requirements, options, ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}) },
     }),
   get: (id) => req(`/api/projects/${enc(id)}`),
+  del: (id) => req(`/api/projects/${enc(id)}`, { method: 'DELETE' }),
   resume: (id) => req(`/api/projects/${enc(id)}/resume`, { method: 'POST' }),
   startPreview: (id) => req(`/api/projects/${enc(id)}/preview`, { method: 'POST' }),
   stopPreview: (id) => req(`/api/projects/${enc(id)}/preview`, { method: 'DELETE' }),

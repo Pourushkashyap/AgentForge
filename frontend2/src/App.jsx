@@ -6,7 +6,7 @@ import Toolbar from './components/Toolbar'
 import Canvas from './components/Canvas'
 import Preview from './components/Preview'
 import ChatPanel from './components/ChatPanel'
-import { Btn, DEFAULT_OPTS, Icon, IconBtn, StatusPill, Toast, UserAvatar, copyText, projectTitle } from './components/ui'
+import { Btn, DEFAULT_OPTS, Icon, IconBtn, Spinner, StatusPill, Toast, UserAvatar, copyText, projectTitle } from './components/ui'
 
 const wide = () => window.innerWidth >= 1024
 const pidOf = (p) => p?.project_id || p?.id
@@ -40,6 +40,9 @@ export default function App() {
   const [listError, setListError] = useState('')
   const [creating, setCreating] = useState(false)
   const [resuming, setResuming] = useState(false)
+  const [deleteTarget, setDeleteTarget] = useState(null)   // project awaiting confirmation
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
   const [notice, setNotice] = useState('')
   const [reload, setReload] = useState(0)
   const [toast, setToast] = useState('')
@@ -145,6 +148,36 @@ export default function App() {
     await refresh(); setResuming(false)
   }
 
+  const requestDelete = (p) => { setDeleteTarget(p); setDeleteError('') }
+
+  async function confirmDelete() {
+    if (deleting || !deleteTarget) return  // duplicate requests are ignored
+    const id = pidOf(deleteTarget)
+    const name = projectTitle(deleteTarget)
+    setDeleting(true); setDeleteError('')
+    try {
+      await api.del(id)
+      setProjects((ps) => ps.filter((p) => pidOf(p) !== id))
+      if (activeId === id) {
+        if (localStorage.getItem('af:lastProject') === id) localStorage.removeItem('af:lastProject')
+        newProject()
+      }
+      setDeleteTarget(null)
+      flash(`Deleted “${name}”`)
+    } catch (e) {
+      setDeleteError(e.message || 'Deletion failed. Please try again.')
+    }
+    setDeleting(false)
+  }
+
+  // Escape cancels the confirmation (never deletes); backdrop clicks do not dismiss it.
+  useEffect(() => {
+    if (!deleteTarget) return
+    const h = (e) => { if (e.key === 'Escape' && !deleting) setDeleteTarget(null) }
+    window.addEventListener('keydown', h)
+    return () => window.removeEventListener('keydown', h)
+  }, [deleteTarget, deleting])
+
   async function send(text) {
     setNotice('')
     setChat((c) => [...c, { id: 'tmp-u', role: 'user', content: text }, { id: 'tmp-a', role: 'assistant', content: '', status: 'working', changed: [] }])
@@ -166,7 +199,7 @@ export default function App() {
       <div className="relative flex min-h-0 flex-1">
         {sidebar && <div className="fixed inset-0 z-20 bg-black/70 lg:hidden" onClick={() => setSidebar(false)} aria-hidden="true" />}
         <Sidebar open={sidebar} projects={projects} activeId={activeId} online={online} listError={listError}
-          onSelect={open} onNew={newProject} onRebuild={rebuild} onRetry={loadList} onClose={() => setSidebar(false)} />
+          onSelect={open} onNew={newProject} onRebuild={rebuild} onDeleteProject={requestDelete} onRetry={loadList} onClose={() => setSidebar(false)} />
 
         <main className="flex min-w-0 flex-1">
           <section className={`min-w-0 flex-1 flex-col ${mobileView === 'chat' ? 'hidden lg:flex' : 'flex'}`}>
@@ -202,6 +235,37 @@ export default function App() {
             className={`flex flex-1 items-center justify-center gap-2 py-3 text-sm font-medium ${mobileView === k ? 'text-brand-light' : 'text-mist'}`}><Icon n={icon} />{l}</button>
         ))}
       </nav>
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div aria-hidden="true" className="absolute inset-0 bg-black/70" />
+          <div role="alertdialog" aria-modal="true" aria-labelledby="delete-title" aria-describedby="delete-desc"
+            className="relative w-full max-w-[400px] rounded-2xl border border-seam bg-steel p-5 shadow-2xl shadow-black/60">
+            <div className="flex items-center gap-3">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-red-500/25 bg-red-500/10 text-red-400">
+                <Icon n="trash" className="h-4 w-4" />
+              </span>
+              <div className="min-w-0">
+                <h2 id="delete-title" className="font-display text-base font-semibold">Delete Project</h2>
+                <p className="mt-0.5 truncate text-[13px] text-fog">{projectTitle(deleteTarget)}</p>
+              </div>
+            </div>
+            <p id="delete-desc" className="mt-3.5 text-[13px] leading-relaxed text-mist">
+              This will permanently delete the project, its generated files and
+              its chat history. This action cannot be undone.
+            </p>
+            {deleteError && (
+              <p role="alert" className="mt-3 rounded-lg border border-bad/40 bg-bad/10 p-2.5 text-[13px] text-bad">{deleteError}</p>
+            )}
+            <div className="mt-5 flex justify-end gap-2">
+              <Btn variant="outline" size="sm" autoFocus disabled={deleting} onClick={() => setDeleteTarget(null)}>Cancel</Btn>
+              <button type="button" disabled={deleting} onClick={confirmDelete}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3.5 py-1.5 text-[13px] font-medium text-white transition hover:bg-red-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/70 disabled:cursor-not-allowed disabled:opacity-50">
+                {deleting ? <><Spinner className="h-3.5 w-3.5" /> Deleting…</> : 'Delete Permanently'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       <Toast msg={toast} />
     </div>
   )

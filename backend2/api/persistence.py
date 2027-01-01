@@ -119,6 +119,18 @@ class SupabaseStore:
             "job_id": f"eq.{job_id}", "select": "zip_b64"}) or []
         return base64.b64decode(rows[0]["zip_b64"]) if rows else None
 
+    def delete_project(self, job_id: str) -> None:
+        """Delete one project's remote artifacts — nothing else.
+
+        Removes the file zip, the checkpoint-folder zip (``dir:`` key),
+        and the job row (which also removes its embedded chat history).
+        Idempotent: deleting already-absent rows is a no-op remotely.
+        """
+        self._request("DELETE", "agentforge_files", {"job_id": f"eq.{job_id}"})
+        self._request("DELETE", "agentforge_files",
+                      {"job_id": f"eq.{CHECKPOINT_PREFIX}{job_id}"})
+        self._request("DELETE", "agentforge_jobs", {"id": f"eq.{job_id}"})
+
 
 # ---------------------------------------------------------------------------
 def zip_project(root: Path) -> bytes | None:
@@ -435,8 +447,16 @@ def attach_supabase(manager: Any, store: Any | None = None) -> bool:
 
     threading.Thread(target=snapshot_running_builds, daemon=True).start()
 
+    def delete_remote(job_id: str) -> None:
+        """Remove one project's Supabase rows/zips (raises on failure so the
+        caller can abort the deletion and keep local state intact)."""
+        store.delete_project(job_id)
+        pushed.pop(job_id, None)
+        pushed.pop(CHECKPOINT_PREFIX + job_id, None)
+
     manager._save = save
     manager.flush_remote = lambda: uploader.submit(lambda: None).result(timeout=120)
     manager.project_root = project_root
     manager.project_dirs = project_dirs
+    manager.delete_remote = delete_remote
     return True

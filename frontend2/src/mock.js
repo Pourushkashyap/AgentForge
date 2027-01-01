@@ -70,6 +70,7 @@ export const api = {
     write([...read(), j]); return view(j)
   },
   get: async (id) => view(needJob(id)),
+  del: async (id) => { needJob(id); write(read().filter((j) => j.id !== id)); return { deleted: true, id } },
   resume: async (id) => { needJob(id); return view(patch(id, (j) => { j.resumed = true; j.offset = FAIL_AT; j.started = Date.now() })) },
   startPreview: async (id) => { needJob(id); return view(patch(id, (j) => { j.pv = Date.now() })).preview },
   stopPreview: async (id) => { needJob(id); return view(patch(id, (j) => { j.pv = null })).preview },

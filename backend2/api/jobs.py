@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
+import shutil
 import tempfile
 import threading
 import time
@@ -15,6 +17,8 @@ from typing import Any, Callable
 
 from api.preview import PreviewManager
 from workflow.state import resolve_options
+
+logger = logging.getLogger("agentforge.jobs")
 
 JOB_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 MAX_EVENTS = 1000
@@ -290,6 +294,66 @@ class JobManager:
         self._save(job)
         self._pool.submit(self._run, job_id, True)
         return "ok"
+
+    # ---- delete -------------------------------------------------------------
+    def delete(self, job_id: str) -> tuple[str, str]:
+        """Permanently delete one project: memory, disk and (if wired) Supabase.
+
+        Returns (code, detail): ok | not_found | busy | remote_failed.
+        Remote rows are deleted FIRST; if that fails nothing else changes,
+        so the deletion is safely retryable. Local identity files
+        (job.json/checkpoint/generation state) are removed before the
+        directory tree so a partial filesystem failure can never resurrect
+        the project on the next restart. Unrelated projects are untouched.
+        """
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return "not_found", "Project not found."
+            if job.get("status") in ("queued", "running") or job.get("revising"):
+                return "busy", ("This project is still being built or updated. "
+                                "Wait for it to finish, then delete it.")
+        # Stop any live preview (also cancels an in-flight boot).
+        try:
+            self.preview.stop(job_id)
+        except Exception:
+            logger.exception("preview stop failed while deleting %s", job_id)
+
+        delete_remote = getattr(self, "delete_remote", None)
+        if delete_remote is not None:
+            try:
+                delete_remote(job_id)
+            except Exception as exc:
+                logger.warning("Remote delete failed for %s: %s", job_id, exc)
+                return "remote_failed", (
+                    "The project could not be deleted from the database "
+                    f"({str(exc)[:200]}). Nothing was deleted; try again.")
+
+        with self._lock:
+            self._jobs.pop(job_id, None)
+            for key in [k for k, v in self._idempotency.items() if v == job_id]:
+                del self._idempotency[key]
+
+        if self.redis is not None:
+            try:
+                self.redis.delete_project_state(job_id)
+            except Exception:
+                pass
+
+        job_dir = self.output_root / job_id
+        if job_dir.resolve().parent == self.output_root and job_dir.is_dir():
+            for name in ("job.json", "checkpoint.json", "generation_state.json"):
+                try:
+                    (job_dir / name).unlink(missing_ok=True)
+                except OSError:
+                    logger.exception("could not remove %s for deleted %s", name, job_id)
+            try:
+                shutil.rmtree(job_dir)
+            except OSError:
+                # Identity files are already gone, so this cannot resurrect
+                # as a listed project; leftover files are inert orphans.
+                logger.exception("partial filesystem cleanup for deleted %s", job_id)
+        return "ok", ""
 
     # ---- preview ----------------------------------------------------------
     def start_preview(self, job_id: str) -> dict[str, Any] | None:

@@ -111,6 +111,21 @@ def get_project(job_id: str):
     return jsonify(JobManager.public(job))
 
 
+@routes.delete("/api/projects/<job_id>")
+def delete_project(job_id: str):
+    """Permanently delete one project (job record, chat, files, remote rows)."""
+    if not JOB_ID_RE.match(job_id):
+        return _error("Project not found.", 404)
+    code, detail = _manager().delete(job_id)
+    if code == "not_found":
+        return _error("Project not found.", 404)
+    if code == "busy":
+        return _error(detail, 409)
+    if code == "remote_failed":
+        return _error(detail, 502)
+    return jsonify({"deleted": True, "id": job_id, "project_id": job_id})
+
+
 @routes.post("/api/projects/<job_id>/resume")
 def resume_project(job_id: str):
     if _job_or_404(job_id) is None:
